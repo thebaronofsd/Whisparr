@@ -17,7 +17,9 @@ using NzbDrone.Core.Movies.Commands;
 using NzbDrone.Core.Movies.Studios;
 using NzbDrone.Core.Organizer;
 using NzbDrone.Core.Parser;
+using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.RootFolders;
+using NzbDrone.Core.SceneFilters;
 using NzbDrone.Core.Tags;
 
 namespace NzbDrone.Core.Movies
@@ -42,6 +44,8 @@ namespace NzbDrone.Core.Movies
         private readonly IRootFolderService _rootFolderService;
         private readonly IConfigService _configService;
         private readonly ITagRepository _tagRepository;
+        private readonly ISceneFilterSettingsService _sceneFilterSettingsService;
+        private readonly SceneFilterEvaluator _sceneFilterEvaluator;
         private readonly Logger _logger;
 
         public AddMovieService(IMovieService movieService,
@@ -50,10 +54,12 @@ namespace NzbDrone.Core.Movies
                                 IProvideMovieInfo movieInfo,
                                 IBuildFileNames fileNameBuilder,
                                 IAddMovieValidator addMovieValidator,
-                                ImportListExclusionService importListExclusionService,
+                                IImportListExclusionService importListExclusionService,
                                 IRootFolderService rootFolderService,
                                 IConfigService configService,
                                 ITagRepository tagRepository,
+                                ISceneFilterSettingsService sceneFilterSettingsService,
+                                SceneFilterEvaluator sceneFilterEvaluator,
                                 Logger logger)
         {
             _movieService = movieService;
@@ -66,6 +72,8 @@ namespace NzbDrone.Core.Movies
             _rootFolderService = rootFolderService;
             _configService = configService;
             _tagRepository = tagRepository;
+            _sceneFilterSettingsService = sceneFilterSettingsService;
+            _sceneFilterEvaluator = sceneFilterEvaluator;
             _logger = logger;
         }
 
@@ -252,6 +260,12 @@ namespace NzbDrone.Core.Movies
 
             // Check if previosly excluded
             var type = newMovie.MovieMetadata.Value.ItemType == ItemType.Scene ? ImportExclusionType.Scene : ImportExclusionType.Movie;
+
+            // B-5: the manual-add exclusion cleanup must NOT run before the
+            // scene-filter gate — a gate rejection would have already erased
+            // the existing exclusion. Capture it here; remove it only after
+            // the gate passes (just before the method returns).
+            ImportListExclusion pendingExclusionRemoval = null;
             if (!_importListExclusionService.IsExcluded(newMovie.ForeignId, type))
             {
                 var newExclusion = new ImportListExclusion { ForeignId = newMovie.ForeignId, Type = type, MovieTitle = newMovie.Title, MovieYear = newMovie.Year };
@@ -359,12 +373,59 @@ namespace NzbDrone.Core.Movies
             }
             else
             {
-                // Clean up exclusion on manual add
+                // Clean up exclusion on manual add — DEFERRED past the scene-filter
+                // gate (B-5): the scene is not added when the gate rejects it, so
+                // the existing exclusion must survive the attempt.
                 var exclusion = _importListExclusionService.GetByForeignId(newMovie.ForeignId);
                 if (exclusion != null && exclusion.Type == type)
                 {
-                    _importListExclusionService.RemoveExclusion(exclusion);
+                    pendingExclusionRemoval = exclusion;
                 }
+            }
+
+            // Scene-filter gate (B-4: the shared evaluator is the ONE
+            // decision source — the old genre-only duplicate here missed
+            // performer/attribute/composition/exclusion criteria entirely, and
+            // touched non-scene records). Scene-only scoping: ItemType.Scene
+            // metadata only; ordinary movie/studio/performer adds are untouched
+            // . Inert configs (nothing configured) never gate.
+            var filterSettings = _sceneFilterSettingsService.GetSettings();
+            var addMetadata = newMovie.MovieMetadata?.Value;
+
+            if (filterSettings.Enabled &&
+                addMetadata?.ItemType == ItemType.Scene &&
+                SceneFilterEvaluator.HasAnyCriterion(filterSettings))
+            {
+                SceneFilterOutcome outcome;
+                try
+                {
+                    outcome = _sceneFilterEvaluator.Evaluate(
+                        new RemoteMovie { Movie = newMovie }, null);
+                }
+                catch (Exception ex)
+                {
+                    // Fail closed: an evaluator fault must not let rejects through.
+                    _logger.Error("Scene filter: evaluation failed for [{0}]: {1}",
+                        newMovie.Title,
+                        ex.Message);
+                    throw new ValidationException($"Scene filter evaluation failed: {ex.Message}");
+                }
+
+                // Definitive rejects AND policy-rejecting unknowns block the add.
+                // Unknown-ACCEPT configs let the scene through (policy governs).
+                if (!outcome.IsAccepted &&
+                    (outcome.DefinitiveReason != null || outcome.UnknownRejects))
+                {
+                    var reason = outcome.DefinitiveReason ?? outcome.UnknownReason;
+                    _logger.Info("Scene [{0}] rejected at add: {1}", newMovie.Title, reason);
+                    throw new ValidationException(reason);
+                }
+            }
+
+            if (pendingExclusionRemoval != null)
+            {
+                // Gate passed (or was inert): safe to clear the old exclusion.
+                _importListExclusionService.RemoveExclusion(pendingExclusionRemoval);
             }
 
             return newMovie;

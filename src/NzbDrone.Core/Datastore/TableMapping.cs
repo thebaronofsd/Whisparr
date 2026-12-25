@@ -42,6 +42,7 @@ using NzbDrone.Core.Profiles.Releases;
 using NzbDrone.Core.Qualities;
 using NzbDrone.Core.RemotePathMappings;
 using NzbDrone.Core.RootFolders;
+using NzbDrone.Core.SceneFilters;
 using NzbDrone.Core.Tags;
 using NzbDrone.Core.ThingiProvider;
 using NzbDrone.Core.Update.History;
@@ -183,6 +184,17 @@ namespace NzbDrone.Core.Datastore
                   Mapper.Entity<AutoTagging.AutoTag>("AutoTagging").RegisterModel();
 
                   Mapper.Entity<Credit>("Credits").RegisterModel();
+
+                  // Scene-filter settings singleton (migration 249). Only real columns
+                  // are mapped; the computed/convenience accessors below are ignored.
+                  Mapper.Entity<SceneFilterSettings>("SceneFilterSettings").RegisterModel()
+                        .Ignore(s => s.RequiredComposition)
+                        .Ignore(s => s.RequiredBreastTypeValue)
+                        .Ignore(s => s.UnlinkedCredits)
+                        .Ignore(s => s.UnsetAttribute)
+                        .Ignore(s => s.SceneTypeUnknown)
+                        .Ignore(s => s.ExcludedGenderValues)
+                        .Ignore(s => s.ExcludedEthnicityValues);
             }
 
             private static void RegisterMappers()

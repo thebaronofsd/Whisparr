@@ -83,7 +83,11 @@
     <Copyright>Copyright 2014-$([System.DateTime]::Now.ToString('yyyy')) whisparr.com (GNU General Public v3)</Copyright>
 
     <!-- Should be replaced by CI -->
-    <AssemblyVersion>10.0.0.*</AssemblyVersion>
+    <!-- PINNED for local scene-filter deploys: the 10.0.0.* wildcard + Deterministic=False
+         bumps the revision on every compilation, so assemblies built in separate invocations
+         (e.g. Whisparr.Windows vs the Console publish) reference mismatched Whisparr.Common
+         versions and fail to load. A fixed version makes all references resolve. -->
+    <AssemblyVersion>10.0.0.0</AssemblyVersion>
     <AssemblyConfiguration>$(Configuration)-dev</AssemblyConfiguration>
     <NeutralLanguage>en</NeutralLanguage>
 

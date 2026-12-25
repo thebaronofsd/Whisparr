@@ -18,6 +18,7 @@ using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Movies.Commands;
 using NzbDrone.Core.Movies.Performers.Commands;
 using NzbDrone.Core.Movies.Studios.Commands;
+using NzbDrone.Core.SceneFilters.Commands;
 using NzbDrone.Core.Update.Commands;
 
 namespace NzbDrone.Core.Jobs
@@ -138,6 +139,21 @@ namespace NzbDrone.Core.Jobs
                         Interval = GetRefreshMonitoredInterval(),
                         TypeName = typeof(RefreshMonitoredDownloadsCommand).FullName,
                         Priority = CommandPriority.High
+                    },
+
+                    // Scene filter hygiene: daily scrub of filter-rejected scenes
+                    // and daily favorites-based age purge (both respect their own
+                    // enabled flags; inert when the filter/purge is off).
+                    new ScheduledTask
+                    {
+                        Interval = 24 * 60,
+                        TypeName = typeof(SceneFilterScrubCommand).FullName
+                    },
+
+                    new ScheduledTask
+                    {
+                        Interval = 24 * 60,
+                        TypeName = typeof(SceneFilterPurgeCommand).FullName
                     }
                 };
 

@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using Dapper;
 using NLog;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Messaging.Events;
@@ -14,6 +17,10 @@ namespace NzbDrone.Core.Movies
         MovieMetadata FindByImdbId(string imdbId);
         List<MovieMetadata> FindById(List<string> tmdbIds);
         bool UpsertMany(List<MovieMetadata> data);
+
+        // Distinct genre names across all movie metadata, sorted alphabetically.
+        // The metadata source exposes no popularity metric, so ordering is A–Z.
+        List<string> GetAllGenres();
     }
 
     public class MovieMetadataRepository : BasicRepository<MovieMetadata>, IMovieMetadataRepository
@@ -85,6 +92,49 @@ namespace NzbDrone.Core.Movies
             _logger.Debug($"{upToDateMetadataCount} movie metadata up to date; Updating {updateMetadataList.Count}, Adding {addMetadataList.Count} movie metadata entries.");
 
             return updateMetadataList.Count > 0 || addMetadataList.Count > 0;
+        }
+
+        public List<string> GetAllGenres()
+        {
+            // Genres is persisted as a JSON-encoded List<string> column (e.g. ["Foo","Bar"]).
+            // Pull just that column, parse each row, then flatten -> distinct -> sort.
+            // A malformed legacy row is skipped rather than failing the whole list.
+            var results = new List<string>();
+
+            using (var conn = _database.OpenConnection())
+            {
+                var jsonColumns = conn
+                    .Query<string>($"SELECT \"Genres\" FROM \"{_table}\" WHERE \"Genres\" IS NOT NULL")
+                    .ToList();
+
+                foreach (var json in jsonColumns)
+                {
+                    if (string.IsNullOrWhiteSpace(json))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var genres = JsonSerializer.Deserialize<List<string>>(json);
+                        if (genres != null)
+                        {
+                            results.AddRange(genres);
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // Skip unparseable rows.
+                    }
+                }
+            }
+
+            return results
+                .Where(g => !string.IsNullOrWhiteSpace(g))
+                .Select(g => g.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(g => g, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
     }
 }

@@ -41,6 +41,7 @@ namespace NzbDrone.Core.Movies
         Dictionary<int, List<int>> AllMovieTags();
         bool ExistsByMetadataId(int metadataId);
         HashSet<int> AllMovieWithCollectionsTmdbIds();
+        bool DeleteIfIdentityUnchanged(int id, int expectedMovieMetadataId);
         void SetFileId(List<Movie> movies);
         List<Movie> SearchMovies(string cleanTitle, string foreignId);
     }
@@ -502,6 +503,24 @@ namespace NzbDrone.Core.Movies
             {
                 return conn.Query<int>("SELECT \"TmdbId\" FROM \"MovieMetadata\" JOIN \"Movies\" ON (\"Movies\".\"MovieMetadataId\" = \"MovieMetadata\".\"Id\") WHERE \"CollectionTmdbId\" > 0").ToHashSet();
             }
+        }
+
+        /// <summary>
+        /// Identity-bound claim: delete the row ONLY if it still carries the
+        /// expected identity (id + MovieMetadataId). The WHERE is evaluated
+        /// atomically by the database at delete time, so a row swapped under
+        /// the id between a caller's verification and this call matches
+        /// nothing and survives. Returns true iff this call deleted the row.
+        /// </summary>
+        public bool DeleteIfIdentityUnchanged(int id, int expectedMovieMetadataId)
+        {
+            var builder = Builder().Where<Movie>(m => m.Id == id && m.MovieMetadataId == expectedMovieMetadataId);
+            var sql = builder.AddDeleteTemplate(typeof(Movie));
+
+            using var conn = _database.OpenConnection();
+            var affected = conn.Execute(sql.RawSql, sql.Parameters);
+
+            return affected > 0;
         }
 
         public void SetFileId(List<Movie> movies)

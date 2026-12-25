@@ -54,6 +54,7 @@ namespace NzbDrone.Core.Movies
         PagingSpec<Movie> MoviesWithoutFiles(PagingSpec<Movie> pagingSpec);
         void DeleteMovie(int movieId, bool deleteFiles, bool addImportListExclusion = false);
         void DeleteMovies(List<int> movieIds, bool deleteFiles, bool addImportListExclusion = false);
+        bool DeleteMovieIfIdentity(int movieId, int expectedMovieMetadataId);
         List<Movie> GetAllMovies();
         Dictionary<int, List<int>> AllMovieTags();
         Movie UpdateMovie(Movie movie);
@@ -302,6 +303,42 @@ namespace NzbDrone.Core.Movies
             }
         }
 
+        /// <summary>
+        /// Delete one scene ONLY if its row still carries the identity the
+        /// caller verified (id + MovieMetadataId). Identity-bound: a swap
+        /// under the id between verification and delete matches nothing —
+        /// no delete, no event, false returned, the replacement survives.
+        /// DB-only (deleteFiles is not a parameter); import-list exclusion
+        /// ON, matching the scene-filter scrub/purge delete contract.
+        /// </summary>
+        public bool DeleteMovieIfIdentity(int movieId, int expectedMovieMetadataId)
+        {
+            // The event payload needs the row; the DELETE itself is
+            // conditional on the identity columns and is evaluated atomically
+            // by the database at delete time. If the row was swapped under
+            // the id between this read and the delete, the WHERE matches
+            // nothing: no delete, no event.
+            var movie = _movieRepository.Find(movieId);
+            if (movie == null || movie.MovieMetadataId != expectedMovieMetadataId)
+            {
+                return false;
+            }
+
+            if (!_movieRepository.DeleteIfIdentityUnchanged(movieId, expectedMovieMetadataId))
+            {
+                return false;
+            }
+
+            _eventAggregator.PublishEvent(new MoviesDeletedEvent(new List<Movie> { movie }, false, true));
+            RemoveMovieResourcesCache($"{movieId}");
+            _logger.Info("Deleted movie {0} (identity-bound)", movie);
+
+            return true;
+        }
+
+        /// <summary> Get a list of all movies in the repository. </summary>
+        /// <remarks> This method is process-intensive for larger libraries. </remarks>
+        /// <returns>A list of all movies.</returns>
         public List<Movie> GetAllMovies()
         {
             return _movieRepository.All().ToList();
