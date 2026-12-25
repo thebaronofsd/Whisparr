@@ -186,6 +186,10 @@ const LINKS: SidebarItem[] = [
         to: '/settings/metadata',
       },
       {
+        title: () => translate('SceneFilter'),
+        to: '/settings/scenefilter',
+      },
+      {
         title: () => translate('Tags'),
         to: '/settings/tags',
       },

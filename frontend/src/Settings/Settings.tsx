@@ -84,6 +84,14 @@ function Settings() {
           {translate('MetadataSettingsMovieSummary')}
         </div>
 
+        <Link className={styles.link} to="/settings/scenefilter">
+          {translate('SceneFilter')}
+        </Link>
+
+        <div className={styles.summary}>
+          {translate('SceneFilterSettingsSummary')}
+        </div>
+
         <Link className={styles.link} to="/settings/tags">
           {translate('Tags')}
         </Link>

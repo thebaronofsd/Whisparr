@@ -1,58 +1,60 @@
-import { useQuery } from '@tanstack/react-query';
+import { UndefinedInitialDataOptions, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
+import fetchJson, {
+  ApiError,
+  FetchJsonOptions,
+} from 'Utilities/Fetch/fetchJson';
+import getQueryPath from 'Utilities/Fetch/getQueryPath';
+import getQueryString, { QueryParams } from 'Utilities/Fetch/getQueryString';
 
-interface QueryOptions {
-  url: string;
-  headers?: HeadersInit;
+export interface QueryOptions<T> extends FetchJsonOptions<unknown> {
+  queryParams?: QueryParams;
+  queryOptions?:
+    | Omit<
+        UndefinedInitialDataOptions<Readonly<T>, ApiError>,
+        'queryKey' | 'queryFn'
+      >
+    | undefined;
 }
 
-const absUrlRegex = /^(https?:)?\/\//i;
-const apiRoot = window.Whisparr.apiRoot;
+const useApiQuery = <T>(options: QueryOptions<T>) => {
+  const { queryKey, requestOptions } = useMemo(() => {
+    const { path, queryOptions, queryParams, body, ...otherOptions } = options;
 
-function isAbsolute(url: string) {
-  return absUrlRegex.test(url);
-}
+    // Include body in cache key if present (for POSTs)
+    const cacheKey = [path];
 
-function getUrl(url: string) {
-  return apiRoot + url;
-}
+    // Include query params for GET requests in cache key
+    if (queryParams) cacheKey.push(JSON.stringify(queryParams));
 
-function useApiQuery<T>(options: QueryOptions) {
-  const { url, headers } = options;
-
-  const final = useMemo(() => {
-    if (isAbsolute(url)) {
-      return {
-        url,
-        headers,
-      };
-    }
+    // Include body in cache key if present (for POSTs)
+    if (body) cacheKey.push(JSON.stringify(body));
 
     return {
-      url: getUrl(url),
-      headers: {
-        ...headers,
-        'X-Api-Key': window.Whisparr.apiKey,
+      queryKey: cacheKey,
+      requestOptions: {
+        ...otherOptions,
+        path: getQueryPath(path) + getQueryString(queryParams),
+        body, // pass body through for POST
+        headers: {
+          ...options.headers,
+          'X-Api-Key': window.Whisparr.apiKey,
+          'X-Whisparr-Client': 'Whisparr',
+        },
       },
     };
-  }, [url, headers]);
+  }, [options]);
 
-  return useQuery({
-    queryKey: [final.url],
-    queryFn: async () => {
-      const result = await fetch(final.url, {
-        headers: final.headers,
-      });
-
-      if (!result.ok) {
-        throw new Error(
-          `Failed to fetch ${final.url}: ${result.status} ${result.statusText}`
-        );
-      }
-
-      return result.json() as T;
-    },
-  });
-}
+  return {
+    queryKey,
+    ...useQuery({
+      placeholderData: (prev) => prev,
+      ...options.queryOptions,
+      queryKey,
+      queryFn: async ({ signal }) =>
+        fetchJson<Readonly<T>, unknown>({ ...requestOptions, signal }),
+    }),
+  };
+};
 
 export default useApiQuery;

@@ -1,0 +1,31 @@
+.wrapper {
+  margin-bottom: 8px;
+  max-width: 360px;
+}
+
+.container {
+  width: 100%;
+}
+
+.input {
+  width: 100%;
+}
+
+.suggestion {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.suggestionName {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.suggestionCount {
+  color: var(--muted-foreground);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
