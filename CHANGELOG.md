@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to this fork are documented here. Upstream history lives in the `eros` branch of [Whisparr/Whisparr](https://github.com/Whisparr/Whisparr); this file covers fork-only work.
+
+## [Unreleased] — scene-filter feature
+
+Fork branch `pr/scene-filter-eros`, 3 commits on top of upstream `eros` tip `cc3fb2abc`.
+
+### Added
+
+- **Scene-filter settings** (`Settings → Scene Filter`): allow/deny lists for scene types (genres) and performers, composition bounds (min/max female and male credits), required breast type, minimum cup rank, and gender/ethnicity exclusions. Singleton settings record (id 1).
+- **Add and download gating**: the shared evaluator runs on adds and downloads. Definitive failures reject permanently; unknown-data conditions (unlinked credits, unset attributes, unknown scene type) reject temporarily only when their policy says so.
+- **Library scrub** (`POST /api/v3/sceneFilterSettings/scrub`): re-evaluates the existing library and deletes DB records only — never media files. Dry-run preview first; real runs are bound to the preview.
+- **Library purge** (`POST /api/v3/sceneFilterSettings/purge`): age-based curation with favorite, exempt-genre, and override-performer protections. Dry-run preview first; real runs are bound to the preview.
+- **API**: `GET/PUT /api/v3/sceneFilterSettings/1`, `GET .../genres`, `GET .../performerSuggestions` (library-backed performer typeahead).
+- **Frontend**: Scene Filter settings page, scrub and purge panels, performer typeahead, plus the React Query fetch layer (`fetchJson`, `useApiQuery`/`useApiMutation`, pending-changes store, settings hooks) the page builds on.
+- **Migrations**: 249 (scene-filter settings table + disabled singleton), 250 (purge settings columns).
+- **Tests**: 115 tests in `src/NzbDrone.Core.Test/SceneFilters/` (evaluator, add gate, scrubber, purge).
+
+### Notes
+
+- Adapted to `eros`: credits resolve through `MovieMetadata.Credits` and `Performer.Name`. `eros` no longer stores `Credit.PersonName` or performer breast-type/cup-size fields, so those attribute criteria route to the unknown-data policy instead of definitive decisions.
+- Upstream declined this contribution (AI-assisted work is not accepted there), so the feature is maintained in this fork. See the fork notice in `README.md`.
+
+Idea-by: thebaronofsd
+Written-by: Watson (Hermes agent; models: Qwen, Glimmer, Nano — Mixture-of-Agents)
+Reviewed-by: adversarial local-model review lanes (multi-round)
+AI-generated: yes — human-directed, AI-written

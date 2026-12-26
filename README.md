@@ -1,4 +1,22 @@
-# Whisparr
+# Whisparr — thebaronofsd fork
+
+> **Fork notice.** This is a personal fork of [Whisparr/Whisparr](https://github.com/Whisparr/Whisparr) (branch `eros`), maintained by thebaronofsd. It adds a scene-filter feature on top of upstream and is run as-is on the author's own instance. Upstream declined the contribution (AI-assisted work is not accepted there), so this fork is the home of the feature going forward. If upstream resumes accepting contributions, the feature can be rebased onto it.
+
+## Scene Filter (fork feature)
+
+Settings → Scene Filter lets you gate adds, downloads, library scrubs, and purges against genre, performer, composition, and attribute criteria, with unknown-data policies for data that can't be verified.
+
+- **Allow/deny lists** — scene types (genres) and performers (by ID or name, resolved by exact clean-name match).
+- **Composition** — min/max female and male credit counts.
+- **Attribute criteria** — required breast type and minimum cup rank. Note: upstream `eros` no longer stores these fields on performers, so they route to the unknown-data policy rather than a definitive pass/fail.
+- **Attribute exclusions** — by gender and ethnicity.
+- **Unknown-data policies** — `Accept` / `RejectTemporary` for unlinked credits, unset attributes, and unknown scene type. Definitive failures reject permanently; policy-rejecting unknowns reject temporarily.
+- **Scrub** — re-evaluates the existing library and deletes DB records (never media files) for scenes that fail, dry-run preview first.
+- **Purge** — age-based curation: removes scenes older than a threshold unless they're favorited, exempt by genre, or from override performers. Dry-run preview first; real runs are bound to the preview.
+- **API** — `GET/PUT /api/v3/sceneFilterSettings/1`, `GET .../genres`, `GET .../performerSuggestions`, `POST .../scrub`, `POST .../purge`.
+- **Migrations** — 249 (settings table + singleton), 250 (purge columns). 115 tests in `src/NzbDrone.Core.Test/SceneFilters/`.
+
+## Upstream Whisparr
 
 [![Build Status](https://dev.azure.com/Servarr/Whisparr/_apis/build/status/Whisparr.Whisparr?branchName=eros)](https://dev.azure.com/Servarr/Whisparr/_build/latest?definitionId=1&branchName=eros)
 [![Translation status](https://translate.servarr.com/widget/servarr/whisparr/svg-badge.svg)](https://translate.servarr.com/engage/servarr/?utm_source=widget)
