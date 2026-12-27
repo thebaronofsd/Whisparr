@@ -41,7 +41,86 @@ namespace NzbDrone.Core.SceneFilters
         // Performer lists (foreign ids and/or names; normalized at save).
         public List<string> AllowedPerformers { get; set; } = new ();
 
-        public List<string> DeniedPerformers { get; set; } = new ();
+        // ---- Canonical kill list (F1a, migration 251) -----------------------
+        // Single source of truth for blocked performers. Each entry is either
+        //   "name"            -> deny-only (scene rejected, file kept)
+        //   "name\u0000PURGE"  -> deny + purge (kill: purged regardless of
+        //                         favorites / genre exemptions / age)
+        // Stored as List<string> via the existing EmbeddedDocumentConverter
+        // (no new converter / TableMapping edit — see file header). The legacy
+        // DeniedPerformers / OverridePerformers are now COMPUTED projections
+        // over this list (get-only, so BasicRepository excludes them from column
+        // mapping); every consumer is unchanged. Kill list is the global floor
+        // no per-rule filter can weaken.
+        public List<string> KillList { get; set; } = new ();
+
+        // Computed projection: all blocked performer names (deny + purge).
+        public List<string> DeniedPerformers =>
+            KillList.Select(DecodeKillListName).Where(n => n.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+
+        // Computed projection: names flagged for purge (the "kill" subset).
+        public List<string> OverridePerformers =>
+            KillList.Where(IsPurgeFlagged).Select(DecodeKillListName).Where(n => n.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+
+        // ---- kill-list encode/decode (F1a) ----------------------------------
+        // Entry format: "name" (deny-only) or "name\u0000PURGE" (deny+purge).
+        // The \u0000 separator cannot occur in normalized performer names or
+        // UUIDs, so the split is unambiguous. Newtonsoft escapes \u0000 correctly
+        // when serializing the List<string> column.
+
+        internal const string PurgeFlagSep = "\u0000";
+        internal const string PurgeFlagSuffix = "PURGE";
+
+        private static string DecodeKillListName(string entry)
+        {
+            if (string.IsNullOrEmpty(entry))
+            {
+                return string.Empty;
+            }
+
+            var sep = entry.IndexOf(PurgeFlagSep, StringComparison.Ordinal);
+            return sep >= 0 ? entry.Substring(0, sep) : entry;
+        }
+
+        internal static bool IsPurgeFlagged(string entry) =>
+            !string.IsNullOrEmpty(entry) &&
+            entry.IndexOf(PurgeFlagSep, StringComparison.Ordinal) >= 0 &&
+            entry.EndsWith(PurgeFlagSuffix, StringComparison.Ordinal);
+
+        // Build the canonical KillList from a deny set and a purge set. A name
+        // in both is encoded once with the PURGE flag (override wins); order is
+        // denied-first then purge-only, matching migration 251's backfill.
+        // Inputs are expected normalized (the API resource normalizes before calling).
+        public static List<string> EncodeKillList(IEnumerable<string> denied, IEnumerable<string> purge)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var entries = new List<string>();
+            var purgeSet = new HashSet<string>(purge ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+
+            foreach (var name in denied ?? Enumerable.Empty<string>())
+            {
+                if (string.IsNullOrWhiteSpace(name) || !seen.Add(name))
+                {
+                    continue;
+                }
+
+                entries.Add(purgeSet.Contains(name)
+                    ? name + PurgeFlagSep + PurgeFlagSuffix
+                    : name);
+            }
+
+            foreach (var name in purge ?? Enumerable.Empty<string>())
+            {
+                if (string.IsNullOrWhiteSpace(name) || !seen.Add(name))
+                {
+                    continue;
+                }
+
+                entries.Add(name + PurgeFlagSep + PurgeFlagSuffix);
+            }
+
+            return entries;
+        }
 
         // Attribute criteria (female credits only).
         public string RequiredBreastType { get; set; } // BreastTypeRequirement name or null
@@ -83,10 +162,12 @@ namespace NzbDrone.Core.SceneFilters
         // (names and/or foreign ids; normalized at save, same as other lists).
         public List<string> FavoritePerformers { get; set; } = new ();
 
-        // Override ("kill list") performers. If ANY of these appears in a scene,
+        // Override ("kill list") performers now live in the canonical KillList
+        // above (F1a, migration 251) with a per-entry purge flag. The
+        // OverridePerformers computed projection (near KillList) exposes the
+        // purge-flagged subset. If ANY kill-list performer appears in a scene,
         // the scene is purged regardless of favorites, genre exemptions, or age
         // — the strongest delete signal, evaluated first.
-        public List<string> OverridePerformers { get; set; } = new ();
 
         // Genres that are never purged (seasonal/holiday content you want to
         // keep around year over year). Normalized lowercase, prefix-aware match.

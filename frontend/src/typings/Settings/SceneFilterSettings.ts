@@ -12,6 +12,12 @@ export default interface SceneFilterSettings {
   allowedPerformers: string[];
   deniedPerformers: string[];
 
+  // F1a: canonical kill list — single source of truth. Entries are "name"
+  // (deny-only) or "name\u0000PURGE" (deny+purge), matching the backend
+  // SceneFilterSettingsResource.KillList. When present the backend uses this
+  // verbatim; deniedPerformers/overridePerformers are legacy fallbacks.
+  killList: string[];
+
   // Attribute criteria (female credits only).
   requiredBreastType: string | null;
   minimumCupRank: number | null;

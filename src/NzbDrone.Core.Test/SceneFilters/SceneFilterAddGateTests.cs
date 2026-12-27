@@ -62,7 +62,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
                 Enabled = true,
                 DeniedSceneTypes = new List<string>(),
                 AllowedPerformers = new List<string>(),
-                DeniedPerformers = new List<string>(),
+                KillList = new List<string>(),
                 ExcludedGenders = new List<string>(),
                 ExcludedEthnicities = new List<string>(),
                 UnlinkedCreditsPolicy = nameof(UnlinkedCreditsPolicy.Accept),
@@ -147,7 +147,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
         [Test]
         public void Add_DeniedFetchedCredit_IsBlockedBeforePersistence()
         {
-            _settings.DeniedPerformers = new List<string> { "Denied Person" };
+            _settings.KillList = SceneFilterSettings.EncodeKillList(new List<string> { "Denied Person" }, new List<string>());
             GivenFetchedCredit("Denied Person", "denied-id");
 
             Assert.Throws<ValidationException>(() => Subject.AddMovie(GivenNewMovie()));

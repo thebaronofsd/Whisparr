@@ -5,36 +5,71 @@ import Form from 'Components/Form/Form';
 import FormGroup from 'Components/Form/FormGroup';
 import FormInputGroup from 'Components/Form/FormInputGroup';
 import FormLabel from 'Components/Form/FormLabel';
-import Icon from 'Components/Icon';
 import { EnhancedSelectInputValue } from 'Components/Form/Select/EnhancedSelectInput';
+import Icon from 'Components/Icon';
 import LoadingIndicator from 'Components/Loading/LoadingIndicator';
 import PageContent from 'Components/Page/PageContent';
 import PageContentBody from 'Components/Page/PageContentBody';
 import Tooltip from 'Components/Tooltip/Tooltip';
-import { icons, inputTypes, kinds, sizes, tooltipPositions } from 'Helpers/Props';
+import {
+  icons,
+  inputTypes,
+  kinds,
+  sizes,
+  tooltipPositions,
+} from 'Helpers/Props';
 import SettingsToolbar from 'Settings/SettingsToolbar';
 import { InputChanged } from 'typings/inputs';
 import SceneFilterSettingsType from 'typings/Settings/SceneFilterSettings';
 import translate from 'Utilities/String/translate';
-import { useManageSceneFilterSettings } from './useSceneFilterSettings';
-import { useSceneFilterGenres } from './useSceneFilterGenres';
+import BlockedPerformersList, {
+  decodeName,
+  isPurgeFlagged,
+} from './BlockedPerformersList';
 import PerformerTypeahead from './PerformerTypeahead';
 import PurgePanel from './PurgePanel';
 import ScrubPanel from './ScrubPanel';
+import { useSceneFilterGenres } from './useSceneFilterGenres';
+import { useManageSceneFilterSettings } from './useSceneFilterSettings';
 import styles from './SceneFilterSettings.module.css';
 
 // Enum option lists — mirror the backend enums exactly (keys are the enum
 // member names the API validates against, case-insensitively). `value` is a
 // getter so translate() is evaluated at render time, once localization is loaded.
 const BREAST_TYPE_OPTIONS: EnhancedSelectInputValue<string>[] = [
-  { key: 'Any', get value() { return translate('BreastTypeAny'); } },
-  { key: 'Natural', get value() { return translate('BreastTypeNatural'); } },
-  { key: 'Fake', get value() { return translate('BreastTypeFake'); } },
+  {
+    key: 'Any',
+    get value() {
+      return translate('BreastTypeAny');
+    },
+  },
+  {
+    key: 'Natural',
+    get value() {
+      return translate('BreastTypeNatural');
+    },
+  },
+  {
+    key: 'Fake',
+    get value() {
+      return translate('BreastTypeFake');
+    },
+  },
 ];
 
 const POLICY_OPTIONS: EnhancedSelectInputValue<string>[] = [
-  { key: 'RejectTemporary', get value() { return translate('PolicyRejectTemporary'); } },
-  { key: 'Accept', get value() { return translate('PolicyAccept'); } },
+  {
+    key: 'RejectTemporary',
+    get value() {
+      return translate('PolicyRejectTemporary');
+    },
+  },
+  {
+    key: 'Accept',
+    get value() {
+      return translate('PolicyAccept');
+    },
+  },
 ];
 
 interface HelpLabelProps {
@@ -50,7 +85,9 @@ function HelpLabel({ labelKey, helpKey }: HelpLabelProps) {
     <FormLabel>
       {translate(labelKey)}
       <Tooltip
-        anchor={<Icon className={styles.helpIcon} name={icons.INFO} size={12} />}
+        anchor={
+          <Icon className={styles.helpIcon} name={icons.INFO} size={12} />
+        }
         tooltip={translate(helpKey)}
         kind={kinds.INVERSE}
         position={tooltipPositions.TOP}
@@ -85,8 +122,8 @@ function GenrePicker({ genres, onPick }: GenrePickerProps) {
       <select
         className={styles.genrePicker}
         value={value}
-        onChange={handleChange}
         aria-label={translate('AddSceneType')}
+        onChange={handleChange}
       >
         <option value="">{translate('AddSceneType')}</option>
         {genres.map((genre) => (
@@ -142,21 +179,43 @@ function SceneFilterSettings() {
   // Stores the verified foreign id when present (identity-grade — display names
   // can collide; C-2/C-7). Free-text entries with no library match
   // fall back to the name itself.
+  // NOTE: blocked performers no longer flow through here — they live in the
+  // canonical killList (see changeKillList / BlockedPerformersList).
   const addPerformer = useCallback(
-    (field: 'allowedPerformers' | 'deniedPerformers' | 'favoritePerformers' | 'overridePerformers',
-     name: string,
-     foreignId: string | null) => {
+    (
+      field: 'allowedPerformers' | 'favoritePerformers',
+      name: string,
+      foreignId: string | null
+    ) => {
       const value = foreignId ?? name;
       const current = (settings[field].value as string[]) ?? [];
       const alreadyPresent = current.some(
-        (p) => p.toLowerCase() === value.toLowerCase() ||
-               p.toLowerCase() === name.toLowerCase()
+        (p) =>
+          p.toLowerCase() === value.toLowerCase() ||
+          p.toLowerCase() === name.toLowerCase()
       );
       if (!alreadyPresent) {
         updateSetting(field, [...current, value]);
       }
     },
     [settings, updateSetting]
+  );
+
+  // Rewrite the canonical kill list (F1a). The legacy denied/override wire
+  // fields are kept in sync as derived projections: the backend prefers
+  // KillList when non-empty but FALLS BACK to the legacy merge when it is
+  // empty — stale legacy fields would otherwise resurrect deleted entries the
+  // moment the operator clears the list.
+  const changeKillList = useCallback(
+    (killList: string[]) => {
+      updateSetting('killList', killList);
+      updateSetting('deniedPerformers', killList.map(decodeName));
+      updateSetting(
+        'overridePerformers',
+        killList.filter(isPurgeFlagged).map(decodeName)
+      );
+    },
+    [updateSetting]
   );
 
   // Add a genre to the purge-exempt list, skipping duplicates.
@@ -168,6 +227,31 @@ function SceneFilterSettings() {
       }
     },
     [settings, updateSetting]
+  );
+
+  // Named pick handlers for the genre/performer inputs. The codebase keeps
+  // JSX props free of inline arrows (react/jsx-no-bind); each closes over a
+  // fixed list/field name and forwards to the shared add helper.
+  const handlePickAllowedSceneType = useCallback(
+    (genre: string) => addSceneType('allowedSceneTypes', genre),
+    [addSceneType]
+  );
+
+  const handlePickDeniedSceneType = useCallback(
+    (genre: string) => addSceneType('deniedSceneTypes', genre),
+    [addSceneType]
+  );
+
+  const handlePickAllowedPerformer = useCallback(
+    (name: string, foreignId: string | null) =>
+      addPerformer('allowedPerformers', name, foreignId),
+    [addPerformer]
+  );
+
+  const handlePickFavoritePerformer = useCallback(
+    (name: string, foreignId: string | null) =>
+      addPerformer('favoritePerformers', name, foreignId),
+    [addPerformer]
   );
 
   return (
@@ -182,7 +266,9 @@ function SceneFilterSettings() {
         {isFetching && !isFetched ? <LoadingIndicator /> : null}
 
         {!isFetching && error ? (
-          <Alert kind={kinds.DANGER}>{translate('SceneFilterSettingsLoadError')}</Alert>
+          <Alert kind={kinds.DANGER}>
+            {translate('SceneFilterSettingsLoadError')}
+          </Alert>
         ) : null}
 
         {hasSettings && isFetched && !error ? (
@@ -193,7 +279,10 @@ function SceneFilterSettings() {
           >
             <FieldSet legend={translate('SceneFilterGeneral')}>
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="EnableSceneFilter" helpKey="EnableSceneFilterHelpText" />
+                <HelpLabel
+                  labelKey="EnableSceneFilter"
+                  helpKey="EnableSceneFilterHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.CHECK}
                   name="enabled"
@@ -205,10 +294,13 @@ function SceneFilterSettings() {
 
             <FieldSet legend={translate('SceneFilterSceneTypes')}>
               <FormGroup size={sizes.LARGE}>
-                <HelpLabel labelKey="AllowedSceneTypes" helpKey="AllowedSceneTypesHelpText" />
+                <HelpLabel
+                  labelKey="AllowedSceneTypes"
+                  helpKey="AllowedSceneTypesHelpText"
+                />
                 <GenrePicker
                   genres={genres}
-                  onPick={(genre) => addSceneType('allowedSceneTypes', genre)}
+                  onPick={handlePickAllowedSceneType}
                 />
                 <FormInputGroup
                   type={inputTypes.TEXT_TAG}
@@ -219,10 +311,13 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <FormGroup size={sizes.LARGE}>
-                <HelpLabel labelKey="DeniedSceneTypes" helpKey="DeniedSceneTypesHelpText" />
+                <HelpLabel
+                  labelKey="DeniedSceneTypes"
+                  helpKey="DeniedSceneTypesHelpText"
+                />
                 <GenrePicker
                   genres={genres}
-                  onPick={(genre) => addSceneType('deniedSceneTypes', genre)}
+                  onPick={handlePickDeniedSceneType}
                 />
                 <FormInputGroup
                   type={inputTypes.TEXT_TAG}
@@ -235,10 +330,13 @@ function SceneFilterSettings() {
 
             <FieldSet legend={translate('SceneFilterPerformers')}>
               <FormGroup size={sizes.LARGE}>
-                <HelpLabel labelKey="AllowedPerformers" helpKey="AllowedPerformersHelpText" />
+                <HelpLabel
+                  labelKey="AllowedPerformers"
+                  helpKey="AllowedPerformersHelpText"
+                />
                 <PerformerTypeahead
-                  onPick={(name, foreignId) => addPerformer('allowedPerformers', name, foreignId)}
                   placeholder={translate('AddPerformer')}
+                  onPick={handlePickAllowedPerformer}
                 />
                 <FormInputGroup
                   type={inputTypes.TEXT_TAG}
@@ -249,23 +347,23 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <FormGroup size={sizes.LARGE}>
-                <HelpLabel labelKey="DeniedPerformers" helpKey="DeniedPerformersHelpText" />
-                <PerformerTypeahead
-                  onPick={(name, foreignId) => addPerformer('deniedPerformers', name, foreignId)}
-                  placeholder={translate('AddPerformer')}
+                <HelpLabel
+                  labelKey="BlockedPerformers"
+                  helpKey="BlockedPerformersHelpText"
                 />
-                <FormInputGroup
-                  type={inputTypes.TEXT_TAG}
-                  name="deniedPerformers"
-                  onChange={handleInputChange}
-                  {...settings.deniedPerformers}
+                <BlockedPerformersList
+                  killList={(settings.killList.value as string[]) ?? []}
+                  onChange={changeKillList}
                 />
               </FormGroup>
             </FieldSet>
 
             <FieldSet legend={translate('SceneFilterAttributes')}>
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="RequiredBreastType" helpKey="RequiredBreastTypeHelpText" />
+                <HelpLabel
+                  labelKey="RequiredBreastType"
+                  helpKey="RequiredBreastTypeHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.SELECT}
                   name="requiredBreastType"
@@ -276,7 +374,10 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="MinimumCupRank" helpKey="MinimumCupRankHelpText" />
+                <HelpLabel
+                  labelKey="MinimumCupRank"
+                  helpKey="MinimumCupRankHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.NUMBER}
                   name="minimumCupRank"
@@ -288,7 +389,10 @@ function SceneFilterSettings() {
 
             <FieldSet legend={translate('SceneFilterComposition')}>
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="CompositionMinFemale" helpKey="CompositionMinFemaleHelpText" />
+                <HelpLabel
+                  labelKey="CompositionMinFemale"
+                  helpKey="CompositionMinFemaleHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.NUMBER}
                   name="compositionMinFemale"
@@ -298,7 +402,10 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="CompositionMaxFemale" helpKey="CompositionMaxFemaleHelpText" />
+                <HelpLabel
+                  labelKey="CompositionMaxFemale"
+                  helpKey="CompositionMaxFemaleHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.NUMBER}
                   name="compositionMaxFemale"
@@ -308,7 +415,10 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="CompositionMinMale" helpKey="CompositionMinMaleHelpText" />
+                <HelpLabel
+                  labelKey="CompositionMinMale"
+                  helpKey="CompositionMinMaleHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.NUMBER}
                   name="compositionMinMale"
@@ -318,7 +428,10 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="CompositionMaxMale" helpKey="CompositionMaxMaleHelpText" />
+                <HelpLabel
+                  labelKey="CompositionMaxMale"
+                  helpKey="CompositionMaxMaleHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.NUMBER}
                   name="compositionMaxMale"
@@ -330,7 +443,10 @@ function SceneFilterSettings() {
 
             <FieldSet legend={translate('SceneFilterExclusions')}>
               <FormGroup size={sizes.LARGE}>
-                <HelpLabel labelKey="ExcludedGenders" helpKey="ExcludedGendersHelpText" />
+                <HelpLabel
+                  labelKey="ExcludedGenders"
+                  helpKey="ExcludedGendersHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.TEXT_TAG}
                   name="excludedGenders"
@@ -340,7 +456,10 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <FormGroup size={sizes.LARGE}>
-                <HelpLabel labelKey="ExcludedEthnicities" helpKey="ExcludedEthnicitiesHelpText" />
+                <HelpLabel
+                  labelKey="ExcludedEthnicities"
+                  helpKey="ExcludedEthnicitiesHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.TEXT_TAG}
                   name="excludedEthnicities"
@@ -396,8 +515,8 @@ function SceneFilterSettings() {
                   helpKey="FavoritePerformersHelpText"
                 />
                 <PerformerTypeahead
-                  onPick={(name, foreignId) => addPerformer('favoritePerformers', name, foreignId)}
                   placeholder={translate('AddFavoritePerformer')}
+                  onPick={handlePickFavoritePerformer}
                 />
                 <FormInputGroup
                   type={inputTypes.TEXT_TAG}
@@ -409,30 +528,10 @@ function SceneFilterSettings() {
 
               <FormGroup size={sizes.LARGE}>
                 <HelpLabel
-                  labelKey="OverridePerformers"
-                  helpKey="OverridePerformersHelpText"
-                />
-                <PerformerTypeahead
-                  onPick={(name, foreignId) => addPerformer('overridePerformers', name, foreignId)}
-                  placeholder={translate('AddOverridePerformer')}
-                />
-                <FormInputGroup
-                  type={inputTypes.TEXT_TAG}
-                  name="overridePerformers"
-                  onChange={handleInputChange}
-                  {...settings.overridePerformers}
-                />
-              </FormGroup>
-
-              <FormGroup size={sizes.LARGE}>
-                <HelpLabel
                   labelKey="PurgeExemptGenres"
                   helpKey="PurgeExemptGenresHelpText"
                 />
-                <GenrePicker
-                  genres={genres}
-                  onPick={addExemptGenre}
-                />
+                <GenrePicker genres={genres} onPick={addExemptGenre} />
                 <FormInputGroup
                   type={inputTypes.TEXT_TAG}
                   name="purgeExemptGenres"
@@ -445,16 +544,17 @@ function SceneFilterSettings() {
             </FieldSet>
 
             <FieldSet legend={translate('SceneFilterScrub')}>
-              <p className={styles.hint}>
-                {translate('ScrubHelpText')}
-              </p>
+              <p className={styles.hint}>{translate('ScrubHelpText')}</p>
 
               <ScrubPanel filterEnabled={Boolean(settings.enabled.value)} />
             </FieldSet>
 
             <FieldSet legend={translate('SceneFilterPolicies')}>
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="UnlinkedCreditsPolicy" helpKey="UnlinkedCreditsPolicyHelpText" />
+                <HelpLabel
+                  labelKey="UnlinkedCreditsPolicy"
+                  helpKey="UnlinkedCreditsPolicyHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.SELECT}
                   name="unlinkedCreditsPolicy"
@@ -465,7 +565,10 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="UnsetAttributePolicy" helpKey="UnsetAttributePolicyHelpText" />
+                <HelpLabel
+                  labelKey="UnsetAttributePolicy"
+                  helpKey="UnsetAttributePolicyHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.SELECT}
                   name="unsetAttributePolicy"
@@ -476,7 +579,10 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <FormGroup size={sizes.MEDIUM}>
-                <HelpLabel labelKey="SceneTypeUnknownPolicy" helpKey="SceneTypeUnknownPolicyHelpText" />
+                <HelpLabel
+                  labelKey="SceneTypeUnknownPolicy"
+                  helpKey="SceneTypeUnknownPolicyHelpText"
+                />
                 <FormInputGroup
                   type={inputTypes.SELECT}
                   name="sceneTypeUnknownPolicy"
@@ -490,7 +596,9 @@ function SceneFilterSettings() {
         ) : null}
 
         {saveError ? (
-          <Alert kind={kinds.DANGER}>{translate('SceneFilterSettingsSaveError')}</Alert>
+          <Alert kind={kinds.DANGER}>
+            {translate('SceneFilterSettingsSaveError')}
+          </Alert>
         ) : null}
       </PageContentBody>
     </PageContent>

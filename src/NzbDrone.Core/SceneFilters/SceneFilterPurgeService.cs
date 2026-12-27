@@ -966,6 +966,9 @@ namespace NzbDrone.Core.SceneFilters
         }
 
         // Stable hash over the purge-relevant settings; a change invalidates previews.
+        // F1a hash convergence: covers the canonical KillList (subsumes the old
+        // OverridePerformers projection) so any kill-list change — deny-only or
+        // purge-flagged — is detected by the drift check, matching the scrubber.
         private static string ComputeSettingsHash(SceneFilterSettings s)
         {
             var parts = new[]
@@ -974,7 +977,7 @@ namespace NzbDrone.Core.SceneFilters
                 s.PurgeEnabled.ToString(),
                 s.PurgeAfterMonths.ToString(),
                 string.Join(",", EffectiveList(s.FavoritePerformers).OrderBy(x => x, StringComparer.Ordinal)),
-                string.Join(",", EffectiveList(s.OverridePerformers).OrderBy(x => x, StringComparer.Ordinal)),
+                string.Join(",", (s.KillList ?? new List<string>()).OrderBy(x => x, StringComparer.Ordinal)),
                 string.Join(",", (s.PurgeExemptGenres ?? new List<string>())
                     .Where(g => !string.IsNullOrWhiteSpace(g))
                     .Select(g => g.Trim().ToLowerInvariant())

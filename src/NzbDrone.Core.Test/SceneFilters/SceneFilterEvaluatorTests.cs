@@ -155,7 +155,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
             {
                 Enabled = true,
                 AllowedSceneTypes = new () { "ff" },
-                DeniedPerformers = new () { "bad performer" },
+                KillList = SceneFilterSettings.EncodeKillList(new List<string> { "bad performer" }, new List<string>()),
                 SceneTypeUnknownPolicy = nameof(SceneTypeUnknownPolicy.Accept)
             });
 
@@ -182,7 +182,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
             GivenSettings(new SceneFilterSettings
             {
                 Enabled = true,
-                DeniedPerformers = new () { deniedId }
+                KillList = SceneFilterSettings.EncodeKillList(new List<string> { deniedId }, new List<string>())
             });
 
             var decision = _permanentSpec.IsSatisfiedBy(SubjectWithMetadata(), null);
@@ -207,7 +207,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
             GivenSettings(new SceneFilterSettings
             {
                 Enabled = true,
-                DeniedPerformers = new () { "id-alpha" }
+                KillList = SceneFilterSettings.EncodeKillList(new List<string> { "id-alpha" }, new List<string>())
             });
 
             var decision = _permanentSpec.IsSatisfiedBy(SubjectWithMetadata(), null);
@@ -233,7 +233,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
             GivenSettings(new SceneFilterSettings
             {
                 Enabled = true,
-                DeniedPerformers = new () { "id-alpha" }
+                KillList = SceneFilterSettings.EncodeKillList(new List<string> { "id-alpha" }, new List<string>())
             });
 
             var decision = _permanentSpec.IsSatisfiedBy(SubjectWithMetadata(), null);
@@ -258,7 +258,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
             GivenSettings(new SceneFilterSettings
             {
                 Enabled = true,
-                DeniedPerformers = new () { storedEntry }
+                KillList = SceneFilterSettings.EncodeKillList(new List<string> { storedEntry }, new List<string>())
             });
 
             var decision = _permanentSpec.IsSatisfiedBy(SubjectWithMetadata(), null);
@@ -756,7 +756,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
             GivenSettings(new SceneFilterSettings
             {
                 Enabled = true,
-                DeniedPerformers = new () { "Jane Doe" }
+                KillList = SceneFilterSettings.EncodeKillList(new List<string> { "Jane Doe" }, new List<string>())
             });
 
             var subject = SubjectWithCredits(0, attached, "drama");
@@ -785,7 +785,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
             GivenSettings(new SceneFilterSettings
             {
                 Enabled = true,
-                DeniedPerformers = new () { "Jane Doe" }
+                KillList = SceneFilterSettings.EncodeKillList(new List<string> { "Jane Doe" }, new List<string>())
             });
 
             var subject = SubjectWithCredits(10, attached, "drama");

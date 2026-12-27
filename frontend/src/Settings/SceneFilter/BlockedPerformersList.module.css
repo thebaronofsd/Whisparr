@@ -1,0 +1,59 @@
+.wrapper {
+  width: 100%;
+}
+
+.empty {
+  margin: 0 0 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.list {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  max-width: 560px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+
+  &:last-child {
+    border-bottom: none;
+  }
+}
+
+.name {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--foreground);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.purgeToggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+/* Reset CheckInput's form-layout flex so it sits inline in the row. */
+.purgeCheckbox {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.purgeLabel {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  white-space: nowrap;
+  user-select: none;
+}

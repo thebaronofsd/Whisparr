@@ -1,9 +1,9 @@
 import React, { useCallback, useState } from 'react';
-import translate from 'Utilities/String/translate';
 import Button from 'Components/Link/Button';
 import LoadingIndicator from 'Components/Loading/LoadingIndicator';
 import { kinds, sizes } from 'Helpers/Props';
-import { useSceneFilterPurge, PurgeReport } from './useSceneFilterPurge';
+import translate from 'Utilities/String/translate';
+import { PurgeReport, useSceneFilterPurge } from './useSceneFilterPurge';
 import styles from './PurgePanel.module.css';
 
 // Manual library-purge trigger. Flow:
@@ -95,9 +95,7 @@ export function PurgePanel({ purgeEnabled }: PurgePanelProps) {
   return (
     <div className={styles.container}>
       {!purgeEnabled && (
-        <p className={styles.hint}>
-          {translate('PurgeDisabledHint')}
-        </p>
+        <p className={styles.hint}>{translate('PurgeDisabledHint')}</p>
       )}
 
       {error && (
@@ -144,7 +142,9 @@ export function PurgePanel({ purgeEnabled }: PurgePanelProps) {
             </span>
             {report.purgedOverride > 0 && (
               <span className={styles.overrideCount}>
-                {translate('PurgeOverrideCount', { count: report.purgedOverride })}
+                {translate('PurgeOverrideCount', {
+                  count: report.purgedOverride,
+                })}
               </span>
             )}
             <span className={styles.keptCount}>
@@ -169,7 +169,9 @@ export function PurgePanel({ purgeEnabled }: PurgePanelProps) {
             <p className={styles.hint}>{translate('PurgeNothingToDelete')}</p>
           ) : (
             <>
-              <p className={styles.listLabel}>{translate('PurgePreviewList')}</p>
+              <p className={styles.listLabel}>
+                {translate('PurgePreviewList')}
+              </p>
               <ul className={styles.titleList}>
                 {report.purgedTitles.map((title, index) => (
                   <li key={`${title}-${index}`} className={styles.titleItem}>
@@ -236,10 +238,16 @@ export function PurgePanel({ purgeEnabled }: PurgePanelProps) {
           )}
           {report.skippedIdentityChanged > 0 && (
             <p className={styles.hint}>
-              {translate('PurgeSkippedIdentityChanged', { count: report.skippedIdentityChanged })}
+              {translate('PurgeSkippedIdentityChanged', {
+                count: report.skippedIdentityChanged,
+              })}
             </p>
           )}
-          <Button kind={kinds.DEFAULT} size={sizes.MEDIUM} onPress={handleCancel}>
+          <Button
+            kind={kinds.DEFAULT}
+            size={sizes.MEDIUM}
+            onPress={handleCancel}
+          >
             {translate('Done')}
           </Button>
         </div>

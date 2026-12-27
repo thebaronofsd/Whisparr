@@ -33,6 +33,13 @@ namespace NzbDrone.Core.SceneFilters
         public List<string> AllowedPerformers { get; set; } = new ();
         public List<string> DeniedPerformers { get; set; } = new ();
 
+        // F1a: canonical kill list — the single source of truth on the wire.
+        // Entries are "name" (deny-only) or "name\u0000PURGE" (deny+purge), the
+        // same encoding the entity stores. When present, this field is used
+        // verbatim; the legacy DeniedPerformers/OverridePerformers fields are
+        // only consulted as a fallback for older clients (merged, override-wins).
+        public List<string> KillList { get; set; } = new ();
+
         public string RequiredBreastType { get; set; }
         public int? MinimumCupRank { get; set; }
 
@@ -68,6 +75,11 @@ namespace NzbDrone.Core.SceneFilters
                 DeniedSceneTypes = entity.DeniedSceneTypes.ToList(),
                 AllowedPerformers = entity.AllowedPerformers.ToList(),
                 DeniedPerformers = entity.DeniedPerformers.ToList(),
+
+                // F1a: canonical kill list (entries "name" / "name\u0000PURGE").
+                // DeniedPerformers/OverridePerformers above remain as derived
+                // legacy fields for older clients.
+                KillList = entity.KillList.ToList(),
                 RequiredBreastType = entity.RequiredBreastType,
                 MinimumCupRank = entity.MinimumCupRank,
                 CompositionMinFemale = entity.CompositionMinFemale,
@@ -99,7 +111,16 @@ namespace NzbDrone.Core.SceneFilters
                 DeniedSceneTypes = NormalizeGenreList(DeniedSceneTypes),
 
                 AllowedPerformers = NormalizePerformerList(AllowedPerformers),
-                DeniedPerformers = NormalizePerformerList(DeniedPerformers),
+
+                // F1a: the canonical KillList wire field is the source of truth
+                // when present. Legacy DeniedPerformers/OverridePerformers are a
+                // backward-compat fallback (merged, override-wins) for older
+                // clients. Entries are normalized type-aware, preserving the
+                // \u0000PURGE flag through normalization.
+                KillList = KillList != null && KillList.Count > 0
+                    ? NormalizeKillList(KillList)
+                    : SceneFilterSettings.EncodeKillList(NormalizePerformerList(DeniedPerformers),
+                                                          NormalizePerformerList(OverridePerformers)),
 
                 RequiredBreastType = string.IsNullOrWhiteSpace(RequiredBreastType)
                     ? null
@@ -119,7 +140,6 @@ namespace NzbDrone.Core.SceneFilters
                 PurgeAutoRun = PurgeAutoRun,
                 PurgeAfterMonths = PurgeAfterMonths > 0 ? PurgeAfterMonths : 3,
                 FavoritePerformers = NormalizePerformerList(FavoritePerformers),
-                OverridePerformers = NormalizePerformerList(OverridePerformers),
                 PurgeExemptGenres = NormalizeGenreList(PurgeExemptGenres),
 
                 UnlinkedCreditsPolicy = UnlinkedCreditsPolicy?.Trim(),
@@ -234,6 +254,59 @@ namespace NzbDrone.Core.SceneFilters
             Dedupe((values ?? new List<string>())
                 .Select(NormalizePerformerEntry)
                 .Where(v => v.Length > 0));
+
+        // F1a: normalize canonical KillList wire entries. Each entry is
+        // "name" or "name\u0000PURGE"; the name portion goes through the same
+        // type-aware normalization as other performer fields, and the PURGE
+        // flag is preserved. Dedupes on the decoded name with OVERRIDE-WINS semantics (a purge-flagged
+        // duplicate upgrades a deny-only entry), matching EncodeKillList's output shape.
+        public static List<string> NormalizeKillList(List<string> entries)
+        {
+            // Override-wins dedupe (matches EncodeKillList): track each normalized
+            // name's index in the result so a later purge-flagged duplicate can
+            // UPGRADE an existing deny-only entry instead of being silently dropped.
+            // First-wins (the prior behavior) lost the purge flag when a deny-only
+            // and a purge entry for the same performer both arrived.
+            var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+            var result = new List<string>();
+
+            foreach (var entry in entries ?? new List<string>())
+            {
+                if (string.IsNullOrWhiteSpace(entry))
+                {
+                    continue;
+                }
+
+                var sep = entry.IndexOf(SceneFilterSettings.PurgeFlagSep, StringComparison.Ordinal);
+                var namePart = sep >= 0 ? entry.Substring(0, sep) : entry;
+                var isPurge = sep >= 0 && entry.EndsWith(SceneFilterSettings.PurgeFlagSuffix, StringComparison.Ordinal);
+
+                var normalizedName = NormalizePerformerEntry(namePart);
+                if (string.IsNullOrEmpty(normalizedName))
+                {
+                    continue;
+                }
+
+                if (seen.TryGetValue(normalizedName, out var existingIndex))
+                {
+                    // Already present: a purge-flagged duplicate upgrades a
+                    // deny-only entry; a deny-only duplicate never downgrades.
+                    if (isPurge && !SceneFilterSettings.IsPurgeFlagged(result[existingIndex]))
+                    {
+                        result[existingIndex] = normalizedName + SceneFilterSettings.PurgeFlagSep + SceneFilterSettings.PurgeFlagSuffix;
+                    }
+
+                    continue;
+                }
+
+                seen[normalizedName] = result.Count;
+                result.Add(isPurge
+                    ? normalizedName + SceneFilterSettings.PurgeFlagSep + SceneFilterSettings.PurgeFlagSuffix
+                    : normalizedName);
+            }
+
+            return result;
+        }
 
         // Type-aware: UUID-shaped entries pass through verbatim (lowercased so
         // hyphens/case survive); names go through CleanMovieTitle — the fork's

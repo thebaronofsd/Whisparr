@@ -74,7 +74,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
                 PurgeAutoRun = true,
                 PurgeAfterMonths = 3,
                 FavoritePerformers = new List<string> { "favoriteone" },
-                OverridePerformers = new List<string>(),
+                KillList = new List<string>(),
                 PurgeExemptGenres = new List<string>(),
             };
 
@@ -295,7 +295,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
         public void Evaluate_OverrideBeatsFavoriteAndExemption()
         {
             _settings.PurgeExemptGenres = new List<string> { "christmas" };
-            _settings.OverridePerformers = new List<string> { "badactor" };
+            _settings.KillList = SceneFilterSettings.EncodeKillList(new List<string>(), new List<string> { "badactor" });
             GivenLibrary(Movie_(1, "Scene", "/media/1", Old, 10));
             GivenFile(1);
             GivenMetadata(Metadata_(10, "Christmas Special"));
@@ -360,7 +360,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
         {
             // an override-purged scene that also contains a
             // favorite must still register the anchor (no false refusal).
-            _settings.OverridePerformers = new List<string> { "badactor" };
+            _settings.KillList = SceneFilterSettings.EncodeKillList(new List<string>(), new List<string> { "badactor" });
             GivenLibrary(Movie_(1, "Scene", "/media/1", Old, 10));
             GivenFile(1);
             GivenMetadata(Metadata_(10, "drama"));
@@ -1126,6 +1126,41 @@ namespace NzbDrone.Core.SceneFilters.Tests
             report.Purged.Should().Be(1); // only the first scene deleted
             _movieService.Verify(m => m.DeleteMovieIfIdentity(1, 10), Times.Once);
             _movieService.Verify(m => m.DeleteMovieIfIdentity(3, 12), Times.Never);
+        }
+
+        [Test]
+        public void Purge_KillListOnlyChange_RefusesConfirm()
+        {
+            // F1a hash-convergence gate: a kill-list-only change (no other
+            // settings touched) must trip the drift refusal. Before convergence
+            // the two hashes covered different field subsets, so a kill-list
+            // edit invisible to one hash slipped through. Both now hash the
+            // canonical KillList, so ANY kill-list mutation is detected.
+            GivenLibrary(
+                Movie_(1, "Old Scene", "/media/1", Old, 10),
+                Movie_(2, "Favorite Scene", "/media/2", Old, 11));
+            _mediaFileService.Setup(m => m.GetAllMovieFiles()).Returns(new List<MovieFile>
+            {
+                File_(1, "a.mkv", Old), File_(2, "b.mkv", Old),
+            });
+            GivenMetadata(Metadata_(10, "drama"), Metadata_(11, "drama"));
+            GivenCredits(10, Credit_("Someone"));
+            GivenCredits(11, Credit_("FavoriteOne", "fav-1"));
+            GivenPerformer("someone");
+            GivenPerformer("favoriteone", "fav-1");
+
+            var dry = _service.Purge(dryRun: true);
+            dry.PreviewId.Should().NotBeNullOrEmpty();
+
+            // Kill-list-only change: add a purge-flagged entry, touch nothing else.
+            _settings.KillList = SceneFilterSettings.EncodeKillList(
+                new List<string>(), new List<string> { "someone" });
+
+            var refused = _service.Purge(dryRun: false, previewId: dry.PreviewId);
+            refused.RefusalReason.Should().NotBeNullOrEmpty();
+            refused.Purged.Should().Be(0);
+            _movieService.Verify(m => m.DeleteMovieIfIdentity(It.IsAny<int>(), It.IsAny<int>()), Times.Never);
+            _movieService.Verify(m => m.DeleteMovies(It.IsAny<List<int>>(), It.IsAny<bool>(), It.IsAny<bool>()), Times.Never);
         }
 
         private static void TryDeleteTree(string path)

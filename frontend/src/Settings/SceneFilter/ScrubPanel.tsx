@@ -1,9 +1,9 @@
 import React, { useCallback, useState } from 'react';
-import translate from 'Utilities/String/translate';
 import Button from 'Components/Link/Button';
 import LoadingIndicator from 'Components/Loading/LoadingIndicator';
 import { kinds, sizes } from 'Helpers/Props';
-import { useSceneFilterScrub, ScrubReport } from './useSceneFilterScrub';
+import translate from 'Utilities/String/translate';
+import { ScrubReport, useSceneFilterScrub } from './useSceneFilterScrub';
 import styles from './ScrubPanel.module.css';
 
 // Manual library-scrub trigger. Flow:
@@ -88,9 +88,7 @@ export function ScrubPanel({ filterEnabled }: ScrubPanelProps) {
   return (
     <div className={styles.container}>
       {!filterEnabled && (
-        <p className={styles.hint}>
-          {translate('ScrubDisabledHint')}
-        </p>
+        <p className={styles.hint}>{translate('ScrubDisabledHint')}</p>
       )}
 
       {error && (
@@ -133,7 +131,9 @@ export function ScrubPanel({ filterEnabled }: ScrubPanelProps) {
 
           <div className={styles.summary}>
             <span className={styles.deleteCount}>
-              {translate('ScrubWouldDeleteCount', { count: report.wouldDelete })}
+              {translate('ScrubWouldDeleteCount', {
+                count: report.wouldDelete,
+              })}
             </span>
             <span className={styles.unknownCount}>
               {translate('ScrubKeptSummary', {
@@ -150,7 +150,9 @@ export function ScrubPanel({ filterEnabled }: ScrubPanelProps) {
             <p className={styles.hint}>{translate('ScrubNothingToDelete')}</p>
           ) : (
             <>
-              <p className={styles.listLabel}>{translate('ScrubPreviewList')}</p>
+              <p className={styles.listLabel}>
+                {translate('ScrubPreviewList')}
+              </p>
               <ul className={styles.titleList}>
                 {report.candidateTitles.map((title, index) => (
                   <li key={`${title}-${index}`} className={styles.titleItem}>
@@ -222,7 +224,11 @@ export function ScrubPanel({ filterEnabled }: ScrubPanelProps) {
               })}
             </p>
           )}
-          <Button kind={kinds.DEFAULT} size={sizes.MEDIUM} onPress={handleCancel}>
+          <Button
+            kind={kinds.DEFAULT}
+            size={sizes.MEDIUM}
+            onPress={handleCancel}
+          >
             {translate('Done')}
           </Button>
         </div>

@@ -513,7 +513,10 @@ namespace NzbDrone.Core.SceneFilters
                 string.Join(",", s.AllowedSceneTypes.OrderBy(x => x, StringComparer.Ordinal)),
                 string.Join(",", s.DeniedSceneTypes.OrderBy(x => x, StringComparer.Ordinal)),
                 string.Join(",", s.AllowedPerformers.OrderBy(x => x, StringComparer.Ordinal)),
-                string.Join(",", s.DeniedPerformers.OrderBy(x => x, StringComparer.Ordinal)),
+
+                // F1a hash convergence: canonical KillList (subsumes the old
+                // DeniedPerformers projection) so any kill-list change is detected.
+                string.Join(",", (s.KillList ?? new List<string>()).OrderBy(x => x, StringComparer.Ordinal)),
                 s.RequiredBreastType ?? "",
                 s.MinimumCupRank?.ToString() ?? "",
                 string.Join(",", s.ExcludedGenders.OrderBy(x => x, StringComparer.Ordinal)),
