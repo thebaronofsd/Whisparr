@@ -29,6 +29,7 @@ import BlockedPerformersList, {
 import LibraryRefreshPanel from './LibraryRefreshPanel';
 import PerformerTypeahead from './PerformerTypeahead';
 import PurgePanel from './PurgePanel';
+import SceneFilterRules from './SceneFilterRules';
 import ScrubPanel from './ScrubPanel';
 import { useSceneFilterGenres } from './useSceneFilterGenres';
 import { useManageSceneFilterSettings } from './useSceneFilterSettings';
@@ -550,6 +551,10 @@ function SceneFilterSettings() {
               </p>
 
               <LibraryRefreshPanel />
+            </FieldSet>
+
+            <FieldSet legend={translate('SceneFilterRules')}>
+              <SceneFilterRules />
             </FieldSet>
 
             <FieldSet legend={translate('SceneFilterScrub')}>

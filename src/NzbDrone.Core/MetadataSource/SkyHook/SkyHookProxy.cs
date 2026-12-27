@@ -1282,7 +1282,7 @@ namespace NzbDrone.Core.MetadataSource.SkyHook
         {
             if (gender.IsNullOrWhiteSpace())
             {
-                return Gender.Female;
+                return Gender.Unknown;
             }
 
             switch (gender.ToUpperInvariant())
@@ -1297,8 +1297,10 @@ namespace NzbDrone.Core.MetadataSource.SkyHook
                     return Gender.Intersex;
                 case "MALE":
                     return Gender.Male;
-                default:
+                case "FEMALE":
                     return Gender.Female;
+                default:
+                    return Gender.Unknown;
             }
         }
 

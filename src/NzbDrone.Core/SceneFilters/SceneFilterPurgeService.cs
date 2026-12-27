@@ -1,3 +1,4 @@
+#pragma warning disable IDE0005
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -108,6 +109,7 @@ namespace NzbDrone.Core.SceneFilters
         private readonly IMediaFileService _mediaFileService;
         private readonly IDeleteMediaFiles _deleteMediaFiles;
         private readonly ISceneFilterSettingsService _settingsService;
+        private readonly ISceneFilterRuleService _ruleService;
         private readonly Logger _logger;
 
         // In-memory preview store binding a confirm to an exact reviewed set.
@@ -140,7 +142,8 @@ namespace NzbDrone.Core.SceneFilters
                                        IMediaFileService mediaFileService,
                                        IDeleteMediaFiles deleteMediaFiles,
                                        ISceneFilterSettingsService settingsService,
-                                       Logger logger)
+                                       Logger logger,
+                                       ISceneFilterRuleService ruleService = null)
         {
             _movieService = movieService;
             _movieRepository = movieRepository;
@@ -151,6 +154,7 @@ namespace NzbDrone.Core.SceneFilters
             _deleteMediaFiles = deleteMediaFiles;
             _settingsService = settingsService;
             _logger = logger;
+            _ruleService = ruleService;
         }
 
         public PurgeReport Purge(bool dryRun = false, string previewId = null)
@@ -969,24 +973,8 @@ namespace NzbDrone.Core.SceneFilters
         // F1a hash convergence: covers the canonical KillList (subsumes the old
         // OverridePerformers projection) so any kill-list change — deny-only or
         // purge-flagged — is detected by the drift check, matching the scrubber.
-        private static string ComputeSettingsHash(SceneFilterSettings s)
-        {
-            var parts = new[]
-            {
-                s.Enabled.ToString(),
-                s.PurgeEnabled.ToString(),
-                s.PurgeAfterMonths.ToString(),
-                string.Join(",", EffectiveList(s.FavoritePerformers).OrderBy(x => x, StringComparer.Ordinal)),
-                string.Join(",", (s.KillList ?? new List<string>()).OrderBy(x => x, StringComparer.Ordinal)),
-                string.Join(",", (s.PurgeExemptGenres ?? new List<string>())
-                    .Where(g => !string.IsNullOrWhiteSpace(g))
-                    .Select(g => g.Trim().ToLowerInvariant())
-                    .OrderBy(x => x, StringComparer.Ordinal)),
-            };
-
-            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("|", parts)));
-            return Convert.ToHexString(bytes);
-        }
+        private string ComputeSettingsHash(SceneFilterSettings s) =>
+            SceneFilterSettingsHash.Compute(s, _ruleService?.GetAll());
 
         // Command handler — only reached via the DAILY SCHEDULE (the manual API
         // endpoint calls Purge() directly). Respects PurgeAutoRun for manual-only mode.

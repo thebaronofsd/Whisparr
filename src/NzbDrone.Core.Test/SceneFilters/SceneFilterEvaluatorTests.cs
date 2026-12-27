@@ -676,11 +676,13 @@ namespace NzbDrone.Core.SceneFilters.Tests
         }
 
         [Test]
-        public void EmptyCredits_ActiveAttributeGate_AcceptPolicy_Passes()
+        public void EmptyCredits_ActiveAttributeGate_AcceptPolicy_HoldsInTemporary()
         {
-            // Control for the test above: with UnsetAttribute=Accept the same
-            // scene passes (unknown abstains) — the fix routes to policy, it does
-            // not harden to unconditional rejection.
+            // Ron's B4 ruling supersedes the old abstain expectation: with
+            // UnsetAttribute=Accept the evaluator still returns an
+            // abstaining-unknown HOLD, and the Temporary spec (owner of
+            // unknown-HOLD rejection) must reject it — any unknown blocks
+            // accept, even under an Accept policy. Permanent still defers.
             _creditService.Setup(m => m.GetAllCreditsForMovieMetadata(It.IsAny<int>()))
                 .Returns(new List<Credit>());
 
@@ -692,9 +694,9 @@ namespace NzbDrone.Core.SceneFilters.Tests
             });
 
             _permanentSpec.IsSatisfiedBy(SubjectWithMetadata("Fantasy"), null).Accepted
-                .Should().BeTrue();
+                .Should().BeTrue("Permanent defers unknowns to Temporary");
             _temporarySpec.IsSatisfiedBy(SubjectWithMetadata("Fantasy"), null).Accepted
-                .Should().BeTrue();
+                .Should().BeFalse("B4: abstaining unknown still holds in Temporary");
         }
 
         [Test]

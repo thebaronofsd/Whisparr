@@ -1,3 +1,4 @@
+#pragma warning disable SA1107, SA1501, SA1502, SA1503, SA1513, SA1515, SA1520, SA1136, SA1127, SA1117, SA1119, IDE0007
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -17,8 +18,9 @@ namespace NzbDrone.Core.SceneFilters
     // - Policy "Accept" is NON-TERMINAL: an unknown-data condition routes to its
     // policy, and Accept means "this gate abstains, keep evaluating" — it never
     // short-circuits to an overall accept that would skip later gates (crit #2).
-    // - Two-pass: ALL definitive failures are collected before any unknown-data
-    // policy rejection, so unknown data can never shadow a definitive fail (H3).
+    // - Amend-4 order: unevaluable veto -> terminal HOLD; any unknown
+    // (rejecting or abstaining) holds BEFORE accept; then accept;
+    // then E(a) allow-carrying definitive reject; deny-only all-abstain -> HOLD.
     // - IsLinked(c) => Resolve(c) != null: a credit resolved by exact clean-name
     // (the primary TPDB path, G3) counts as linked, not unlinked (crit #3).
     // - Allow/deny matching uses RESOLVED entities / verified foreign ids only;
@@ -34,66 +36,60 @@ namespace NzbDrone.Core.SceneFilters
         private readonly IPerformerRepository _performerRepository;
         private readonly ISceneFilterSettingsService _settingsService;
 
+        private readonly ISceneFilterRuleService _ruleService;
+
         public SceneFilterEvaluator(
             ICreditService creditService,
             IPerformerRepository performerRepository,
-            ISceneFilterSettingsService settingsService)
+            ISceneFilterSettingsService settingsService,
+            ISceneFilterRuleService ruleService = null)
         {
             _creditService = creditService;
             _performerRepository = performerRepository;
             _settingsService = settingsService;
+            _ruleService = ruleService;
         }
 
+        // F1 merge algebra (packet §B/F1 steps 0-5, dgx amend-4):
+        //  A global veto (positive, evaluable) TERMINAL -> definitive reject.
+        //  veto-UNEVALUABLE -> terminal HOLD (before B) [amend-4].
+        //  C rejecting unknown (any rule, or veto unevaluable) -> hold.
+        //     (accept + rule-unknown => hold: unknown precedence [amend-4].)
+        //  B any rule accepts -> accept.
+        //  D deny-match (deny-only or allow-carrying) -> definitive reject.
+        //  E(a) allow-carrying set, no accept/unknown/reject -> definitive reject.
+        //  E(b) deny-only set, all abstain -> HOLD (unknown, rejects).
+        // Scrub deletes only on A/D/E(a) (Definitive outcomes).
         public SceneFilterOutcome Evaluate(RemoteMovie subject, SearchCriteriaBase searchCriteria)
         {
             var settings = _settingsService.GetSettings();
-
-            // 1. Inert: disabled or nothing configured -> accept, evaluate nothing.
-            if (!settings.Enabled || !HasAnyCriterion(settings))
+            var rules = _ruleService != null
+                ? _ruleService.GetEffective(settings)
+                : SceneFilterRule.EffectiveRules(settings, null);
+            if (!settings.Enabled)
             {
                 return SceneFilterOutcome.Accepted("filter inert");
             }
 
-            // Pending unknown-data condition. Unknown/abstain conditions do NOT
-            // short-circuit: evaluation continues through every remaining gate so
-            // definitive fails (denies, composition, attributes, exclusions) are
-            // never shadowed by an earlier abstain. At the end a definitive fail
-            // wins; otherwise the pending unknown is reported with its policy.
-            string pendingUnknownReason = null;
-            var pendingUnknownRejects = false;
-
-            void RecordUnknown(string reason, bool rejects)
+            var anyConfigured = (settings.DeniedSceneTypes?.Count ?? 0) > 0 || (settings.KillList?.Count ?? 0) > 0 ||
+                rules.Any(r => r.HasAllowPredicates || (r.DeniedSceneTypes?.Count ?? 0) > 0 || (r.DeniedPerformers?.Count ?? 0) > 0);
+            if (!anyConfigured)
             {
-                // Keep the first unknown, but upgrade to a rejecting one if found.
-                if (pendingUnknownReason == null || (rejects && !pendingUnknownRejects))
-                {
-                    pendingUnknownReason = reason;
-                    pendingUnknownRejects = rejects;
-                }
+                return SceneFilterOutcome.Accepted("filter inert");
             }
 
             var metadata = subject.Movie?.MovieMetadata.Value;
-
-            // 2. Metadata absent. Policy-dependent, never unconditional.
             if (metadata == null)
             {
-                if (IsDenyOnly(settings))
-                {
-                    return SceneFilterOutcome.Accepted("no metadata, deny-only config");
-                }
-
-                return SceneFilterOutcome.Unknown("scene metadata not yet enriched",
-                    settings.SceneTypeUnknown != SceneTypeUnknownPolicy.Accept);
+                // Veto unevaluable (no genres, no credits): terminal hold.
+                // Declared delta 1: deny-only metadata-absent no longer accepts.
+                return SceneFilterOutcome.Unknown("scene metadata not yet enriched", true);
             }
 
-            // Null-guard genres (NRE fix).
             var genreTokens = (metadata.Genres ?? new List<string>())
-                .Select(g => g.Trim().ToLowerInvariant())
-                .Where(g => g.Length > 0)
-                .ToHashSet();
+                .Select(g => g.Trim().ToLowerInvariant()).Where(g => g.Length > 0).ToHashSet();
 
-            // 3. Scene-type deny gate (definitive). Prefix-aware so denied
-            // "anal" also catches "anal (lesbian)" etc.
+            // Global veto A (genre arm — evaluable from metadata alone).
             var deniedGenre = genreTokens.FirstOrDefault(g =>
                 settings.DeniedSceneTypes.Select(NormalizeGenre).Any(d => GenreMatches(g, d)));
             if (deniedGenre != null)
@@ -101,264 +97,212 @@ namespace NzbDrone.Core.SceneFilters
                 return SceneFilterOutcome.Definitive($"denied scene type: {deniedGenre}");
             }
 
-            // 3b. Scene-type allow gate. Empty genre set is "unknown", not "unset".
-            // Abstain (record unknown) and CONTINUE — a denied performer later must
-            // still be caught even when the scene-type gate abstains.
-            // Uses prefix-aware matching so TPDB subtypes ("threesome (lesbian)")
-            // match the base allowed type ("threesome").
-            if (settings.AllowedSceneTypes.Count > 0)
+            // B3/C1: genre-arm veto unevaluable (no genres populated) -> terminal
+            // HOLD regardless of policy; a rule accept must not bypass it.
+            if ((settings.DeniedSceneTypes?.Count ?? 0) > 0 && genreTokens.Count == 0)
             {
-                if (genreTokens.Count == 0)
-                {
-                    RecordUnknown("scene genres not yet populated",
-                        settings.SceneTypeUnknown != SceneTypeUnknownPolicy.Accept);
-                }
-                else if (!genreTokens.Any(g => settings.AllowedSceneTypes
-                    .Select(NormalizeGenre)
-                    .Any(a => GenreMatches(g, a))))
-                {
-                    return SceneFilterOutcome.Definitive("scene type not in allowed list");
-                }
+                return SceneFilterOutcome.Unknown("global veto unevaluable - genres not populated", true);
             }
 
-            // 4. Credits resolution (batched once per decision; no N+1).
-            // At ADD time the metadata is not yet persisted (Id == 0) and no
-            // credits exist in the DB yet — the Skyhook-fetched credits ride
-            // on the metadata (MovieMetadata.Credits, the same carrier
-            // RefreshMovieService uses). For persisted metadata the DB is the
-            // source of truth.
+            // Resolve credits once (same carriers as legacy evaluator).
             var credits = metadata.Id == 0 && metadata.Credits != null && metadata.Credits.Count > 0
                 ? metadata.Credits
                 : _creditService.GetAllCreditsForMovieMetadata(metadata.Id) ?? new List<Credit>();
-
             var linkedIds = credits.Select(c => c.PerformerForeignId)
-                .Where(id => !string.IsNullOrWhiteSpace(id))
-                .Distinct()
-                .ToList();
-
-            // ToLookup + First: a duplicate ForeignId must not throw (ToDictionary would).
-            var performersByForeignId = _performerRepository
-                .FindByForeignIds(linkedIds)
+                .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToList();
+            var performersByForeignId = _performerRepository.FindByForeignIds(linkedIds)
                 .ToLookup(p => p.ForeignId, StringComparer.Ordinal);
-
-            // Name resolution for credits without a usable foreign id. Resolve EVERY
-            // such credit (not just blank-foreignId ones) via exact clean-name equality.
-            // Never SearchPerformers (Contains() too loose; null-foreignId arm matches
-            // every null-ForeignId performer — G3 trap).
             var performersByName = new Dictionary<string, Performer>(StringComparer.Ordinal);
             foreach (var credit in credits)
             {
-                if (HasForeignId(credit) || string.IsNullOrWhiteSpace(credit.Performer?.Name))
-                {
-                    continue;
-                }
-
+                if (HasForeignId(credit) || string.IsNullOrWhiteSpace(credit.Performer?.Name)) continue;
                 var key = NormalizeName(credit.Performer?.Name);
-                if (key.Length == 0 || performersByName.ContainsKey(key))
-                {
-                    continue;
-                }
-
+                if (key.Length == 0 || performersByName.ContainsKey(key)) continue;
                 var found = _performerRepository.FindByCleanNameExact(key);
-                if (found != null)
-                {
-                    performersByName[key] = found;
-                }
+                if (found != null) performersByName[key] = found;
             }
 
             Performer Resolve(Credit c)
             {
-                if (HasForeignId(c) &&
-                    performersByForeignId[c.PerformerForeignId].FirstOrDefault() is { } byId)
-                {
-                    return byId;
-                }
-
+                if (HasForeignId(c) && performersByForeignId[c.PerformerForeignId].FirstOrDefault() is { } byId) return byId;
                 if (!string.IsNullOrWhiteSpace(c.Performer?.Name) &&
-                    performersByName.TryGetValue(NormalizeName(c.Performer?.Name), out var byName))
-                {
-                    return byName;
-                }
-
+                    performersByName.TryGetValue(NormalizeName(c.Performer?.Name), out var byName)) return byName;
                 return null;
             }
 
-            // IsLinked is now "Resolve succeeded" — a name-resolved credit is linked.
             bool IsLinked(Credit c) => Resolve(c) != null;
             bool AnyUnlinked() => credits.Any(c => !IsLinked(c));
 
-            // Zero credits: NO credit-dependent criterion can be verified — do not
-            // infer a definitive failure (or a clean pass) from zero rows. Every
-            // active criterion that cannot be verified routes to the unknown-data
-            // policy (UnsetAttribute governs — the B-6a precedent for "no credits
-            // at all"; UnlinkedCredits governs credits that exist but don't resolve).
-            // The deny-list gate, allow-list gate, composition predicate, attribute
-            // gate, and exclusion checker all read the same empty list; each one
-            // previously produced a different wrong answer (definitive reject,
-            // definitive mismatch, or silent accept). One honest outcome: unknown.
-            if (credits.Count == 0 &&
-                (settings.AllowedPerformers.Count > 0 ||
-                 settings.DeniedPerformers.Count > 0 ||
-                 !IsInertRule(settings.RequiredComposition) ||
-                 settings.RequiredBreastTypeValue != BreastTypeRequirement.Any ||
-                 settings.MinimumCupRank.HasValue ||
-                 settings.ExcludedGenderValues.Count > 0 ||
-                 settings.ExcludedEthnicityValues.Count > 0))
+            // Global veto A (kill-list arm). Positive match -> terminal.
+            if (settings.KillList?.Count > 0)
             {
-                // Route through RecordUnknown so a pending rejecting unknown
-                // (e.g. gate 3b scene-type under RejectTemporary) is NOT
-                // demoted by this abstaining zero-credit unknown — the
-                // keep-the-rejecting merge, same doctrine as step 8.
-                RecordUnknown(
-                    "no credits - scene cannot be verified",
-                    settings.UnsetAttribute != UnsetAttributePolicy.Accept);
-                return SceneFilterOutcome.Unknown(pendingUnknownReason, pendingUnknownRejects);
-            }
-
-            // 5. Performer deny-list — resolved entities / verified ids only.
-            foreach (var credit in credits)
-            {
-                var performer = Resolve(credit);
-                if (MatchesList(performer, credit.PerformerForeignId, settings.DeniedPerformers))
+                foreach (var credit in credits)
                 {
-                    return SceneFilterOutcome.Definitive(
-                        $"denied performer in scene: {DisplayName(performer, credit)}");
-                }
-            }
-
-            // 6. Performer allow-list. Unlinked credits cannot satisfy it -> policy.
-            if (settings.AllowedPerformers.Count > 0)
-            {
-                var anyMatch = credits.Any(c =>
-                    MatchesList(Resolve(c), c.PerformerForeignId, settings.AllowedPerformers));
-
-                if (!anyMatch)
-                {
-                    if (AnyUnlinked())
-                    {
-                        RecordUnknown("credits not linked - cannot verify allow-list",
-                            settings.UnlinkedCredits != UnlinkedCreditsPolicy.Accept);
-                    }
-                    else
-                    {
-                        return SceneFilterOutcome.Definitive("no allowed performer credited");
-                    }
-                }
-            }
-
-            // 6b. Composition predicate from resolved credits (G1: counting is exact).
-            if (!IsInertRule(settings.RequiredComposition))
-            {
-                if (AnyUnlinked())
-                {
-                    RecordUnknown("credits not linked - composition unverifiable",
-                        settings.UnlinkedCredits != UnlinkedCreditsPolicy.Accept);
-                }
-                else
-                {
-                    var (female, male) = CountByGender(credits, Resolve);
-                    if (!CompositionSatisfies(female, male, settings.RequiredComposition))
+                    if (MatchesList(Resolve(credit), credit.PerformerForeignId, settings.DeniedPerformers))
                     {
                         return SceneFilterOutcome.Definitive(
-                            $"composition {female}F/{male}M does not match required rule");
+                            $"denied performer in scene: {DisplayName(Resolve(credit), credit)}");
                     }
                 }
             }
 
-            // 7. Attribute criteria (female credits, resolved entities only).
-            // Two-pass: collect definitive attribute fails AND unknown conditions;
-            // definitive wins.
-            string attributeDefinitive = null;
-            string attributeUnknown = null;
+            // Veto unevaluable: kill list active but credits absent/unlinked.
+            if ((settings.KillList?.Count ?? 0) > 0 && (credits.Count == 0 || AnyUnlinked()))
+            {
+                return SceneFilterOutcome.Unknown("global veto unevaluable - credits not linked", true);
+            }
 
-            // B-4: resolved-attribute unknowns must keep the UnsetAttribute policy;
-            // unlinked-credit unknowns keep the UnlinkedCredits policy. A single
-            // string bound the FIRST-encountered policy, so an unrelated unlinked
-            // credit under UnlinkedCredits=Accept could erase a resolved credit's
-            // breast-type unknown that UnsetAttribute=RejectTemporary should reject.
-            string resolvedAttributeUnknown = null;
+            var anyAccept = false; var anyRejectingUnknown = false; string unknownReason = null;
+            var anyAbstainingUnknown = false; string abstainingUnknownReason = null;
+            var anyDefinitive = false; string definitiveReason = null;
+            bool anyAllowCarrying = rules.Any(r => !r.IsDenyOnly);
 
+            foreach (var rule in rules)
+            {
+                var (kind, reason, rejects) = EvaluateRule(rule, genreTokens, credits, Resolve, AnyUnlinked, settings);
+                if (kind == RuleVerdict.Accept) anyAccept = true;
+                else if (kind == RuleVerdict.Unknown && rejects && !anyRejectingUnknown)
+                { anyRejectingUnknown = true; unknownReason = reason; }
+                else if (kind == RuleVerdict.Unknown && !rejects && !anyAbstainingUnknown)
+                { anyAbstainingUnknown = true; abstainingUnknownReason = reason; }
+                else if (kind == RuleVerdict.DefinitiveReject && !anyDefinitive)
+                { anyDefinitive = true; definitiveReason = reason; }
+            }
+
+            // Amend-4 / Ron B4 ruling: ANY unknown (rejecting or abstaining)
+            // holds BEFORE accept — amend-4 "never silently accept on
+            // incomplete data" controls over the literal B->C branch order.
+            // An abstaining unknown still beats definitive-reject. C2 strict
+            // E(b): veto-only / deny-only with no match -> HOLD, never
+            // auto-accept.
+            if (anyRejectingUnknown) return SceneFilterOutcome.Unknown(unknownReason, true);
+            if (anyAbstainingUnknown) return SceneFilterOutcome.Unknown(abstainingUnknownReason, false);
+            if (anyAccept) return SceneFilterOutcome.Accepted("a rule accepted");
+            if (anyDefinitive) return SceneFilterOutcome.Definitive(definitiveReason);
+            if (anyAllowCarrying) return SceneFilterOutcome.Definitive("no rule accepted");
+            return SceneFilterOutcome.Unknown("no rule accepted (deny-only set)", true); // E(b) hold
+        }
+
+        private enum RuleVerdict
+        {
+            Accept,
+            Abstain,
+            DefinitiveReject,
+            Unknown
+        }
+
+        private (RuleVerdict, string, bool) EvaluateRule(SceneFilterRule rule, HashSet<string> genreTokens,
+            List<Credit> credits, Func<Credit, Performer> resolve, Func<bool> anyUnlinked, SceneFilterSettings global)
+        {
+            // Deny list first (both deny-only and allow-carrying rules).
+            var deniedGenre = genreTokens.FirstOrDefault(g =>
+                (rule.DeniedSceneTypes ?? new List<string>()).Select(NormalizeGenre).Any(d => GenreMatches(g, d)));
+            if (deniedGenre != null) return (RuleVerdict.DefinitiveReject, $"denied scene type (rule {rule.Name}): {deniedGenre}", false);
             foreach (var credit in credits)
             {
-                var performer = Resolve(credit);
-                if (performer == null)
+                if (MatchesList(resolve(credit), credit.PerformerForeignId, rule.DeniedPerformers))
+                    return (RuleVerdict.DefinitiveReject, $"denied performer in scene (rule {rule.Name}): {DisplayName(resolve(credit), credit)}", false);
+            }
+
+            if (rule.IsDenyOnly) return (RuleVerdict.Abstain, null, false);
+
+            var unsetRejects = rule.UnsetAttributePolicy != null
+                ? rule.UnsetAttributePolicyValue != UnsetAttributePolicy.Accept
+                : global.UnsetAttribute != UnsetAttributePolicy.Accept;
+            var unlinkedRejects = rule.UnlinkedCreditsPolicy != null
+                ? rule.UnlinkedCreditsPolicyValue != UnlinkedCreditsPolicy.Accept
+                : global.UnlinkedCredits != UnlinkedCreditsPolicy.Accept;
+            var sceneRejects = rule.SceneTypeUnknownPolicy != null
+                ? rule.SceneTypeUnknownPolicyValue != SceneTypeUnknownPolicy.Accept
+                : global.SceneTypeUnknown != SceneTypeUnknownPolicy.Accept;
+
+            if ((rule.AllowedSceneTypes?.Count ?? 0) > 0)
+            {
+                if (genreTokens.Count == 0) return (RuleVerdict.Unknown, "scene genres not yet populated", sceneRejects);
+                if (!genreTokens.Any(g => rule.AllowedSceneTypes.Select(NormalizeGenre).Any(a => GenreMatches(g, a))))
+                    return (RuleVerdict.Abstain, null, false);
+            }
+
+            if (credits.Count == 0 && ((rule.AllowedPerformers?.Count ?? 0) > 0 || !IsInertRule(rule.RequiredComposition) ||
+                rule.RequiredBreastTypeValue != BreastTypeRequirement.Any || rule.MinimumCupRank.HasValue ||
+                (rule.AllowedGenderValues?.Count ?? 0) > 0 || (rule.ExcludedGenderValues?.Count ?? 0) > 0 ||
+                (rule.ExcludedEthnicityValues?.Count ?? 0) > 0))
+            {
+                return (RuleVerdict.Unknown, "no credits - scene cannot be verified", unsetRejects);
+            }
+
+            if ((rule.AllowedPerformers?.Count ?? 0) > 0)
+            {
+                if (!credits.Any(c => MatchesList(resolve(c), c.PerformerForeignId, rule.AllowedPerformers)))
                 {
-                    // Unlinked credit under an ACTIVE attribute gate cannot be
-                    // evaluated — route to the UnlinkedCredits policy instead of
-                    // silently passing (C4). Deny-only / inert configs never reach
-                    // here (HasAnyCriterion guard), so this is always "active".
-                    attributeUnknown ??= "credits not linked - cannot verify attributes";
-                    continue;
+                    if (anyUnlinked()) return (RuleVerdict.Unknown, "credits not linked - cannot verify allow-list", unlinkedRejects);
+                    return (RuleVerdict.Abstain, null, false);
+                }
+            }
+
+            if (!IsInertRule(rule.RequiredComposition))
+            {
+                if (anyUnlinked()) return (RuleVerdict.Unknown, "credits not linked - composition unverifiable", unlinkedRejects);
+                var (female, male) = CountByGender(credits, resolve);
+                if (!CompositionSatisfies(female, male, rule.RequiredComposition))
+                    return (RuleVerdict.Abstain, null, false);
+            }
+
+            // Gender allow + exclusions (known genders only; Unknown -> policy).
+            var resolved = credits.Select(resolve).Where(p => p != null).ToList();
+            if (resolved.Any(p => p.Gender == Gender.Unknown) &&
+                ((rule.AllowedGenderValues?.Count ?? 0) > 0 || (rule.ExcludedGenderValues?.Count ?? 0) > 0))
+            {
+                return (RuleVerdict.Unknown, "performer gender unknown", unsetRejects);
+            }
+
+            if ((rule.AllowedGenderValues?.Count ?? 0) > 0 &&
+                resolved.Any(p => p.Gender != Gender.Unknown && !rule.AllowedGenderValues.Contains(p.Gender)))
+            {
+                return (RuleVerdict.Abstain, null, false);
+            }
+
+            if ((rule.ExcludedGenderValues?.Count ?? 0) > 0 &&
+                resolved.Any(p => rule.ExcludedGenderValues.Contains(p.Gender)))
+            {
+                return (RuleVerdict.DefinitiveReject, $"excluded gender in scene (rule {rule.Name})", false);
+            }
+
+            // Ethnicity exclusions, F2 overrides beat exclusion only.
+            if ((rule.ExcludedEthnicityValues?.Count ?? 0) > 0)
+            {
+                string unknownEth = null;
+                foreach (var p in resolved)
+                {
+                    if (p.Ethnicity.HasValue && rule.ExcludedEthnicityValues.Contains(p.Ethnicity.Value) &&
+                        !MatchesList(p, p.ForeignId, rule.EthnicityOverrides ?? new List<string>()))
+                    {
+                        return (RuleVerdict.DefinitiveReject, $"excluded ethnicity in scene (rule {rule.Name}): {p.Name}", false);
+                    }
+
+                    if (!p.Ethnicity.HasValue) unknownEth ??= $"ethnicity unknown, cannot verify exclusion: {p.Name}";
                 }
 
-                if (!IsFemale(performer.Gender))
-                {
-                    continue;
-                }
-
-                // BreastType / cup-size criteria: eros's Performer model carries
-                // neither field (removed upstream), so these criteria can never
-                // be verified. Route to the resolved-attribute unknown (governed
-                // by UnsetAttribute) instead of a definitive pass/fail.
-                if (settings.RequiredBreastTypeValue != BreastTypeRequirement.Any)
-                {
-                    resolvedAttributeUnknown ??= $"breast type unknown (not stored by eros): {performer.Name}";
-                }
-
-                if (settings.MinimumCupRank.HasValue)
-                {
-                    resolvedAttributeUnknown ??= $"cup size unknown (not stored by eros): {performer.Name}";
-                }
+                if (anyUnlinked() && unlinkedRejects) return (RuleVerdict.Unknown, "credits not linked - cannot verify ethnicity exclusion", unlinkedRejects);
+                if (unknownEth != null) return (RuleVerdict.Unknown, unknownEth, unsetRejects);
+                if (anyUnlinked()) return (RuleVerdict.Unknown, "credits not linked - cannot verify ethnicity exclusion", unlinkedRejects);
             }
 
-            if (attributeDefinitive != null)
+            // Breast/cup not stored by eros -> unknown for female credits.
+            if ((rule.RequiredBreastTypeValue != BreastTypeRequirement.Any || rule.MinimumCupRank.HasValue) &&
+                resolved.Any(p => IsFemale(p.Gender)))
             {
-                return SceneFilterOutcome.Definitive(attributeDefinitive);
+                return (RuleVerdict.Unknown, "breast type/cup unknown (not stored by eros)", unsetRejects);
             }
 
-            // B-4: each unknown class keeps its OWN policy. An unlinked-credit
-            // unknown routes to UnlinkedCredits; a resolved-but-unset attribute
-            // routes to UnsetAttribute. The old single-string binding let the
-            // first-encountered unknown (e.g. an unrelated unlinked credit under
-            // UnlinkedCredits=Accept) erase a resolved credit's breast-type
-            // unknown that UnsetAttribute=RejectTemporary should reject.
-            if (attributeUnknown != null)
+            if (credits.Any(c => resolve(c) == null) &&
+                (rule.RequiredBreastTypeValue != BreastTypeRequirement.Any || rule.MinimumCupRank.HasValue ||
+                 (rule.ExcludedGenderValues?.Count ?? 0) > 0 || (rule.ExcludedEthnicityValues?.Count ?? 0) > 0))
             {
-                RecordUnknown(attributeUnknown,
-                    settings.UnlinkedCredits != UnlinkedCreditsPolicy.Accept);
+                return (RuleVerdict.Unknown, "credits not linked - cannot verify attributes", unlinkedRejects);
             }
 
-            if (resolvedAttributeUnknown != null)
-            {
-                RecordUnknown(resolvedAttributeUnknown,
-                    settings.UnsetAttribute != UnsetAttributePolicy.Accept);
-            }
-
-            // 8. Attribute exclusions (gender/ethnicity) — resolved entities only.
-            var exclusion = PerformerAttributeExclusionChecker.Check(credits, Resolve, settings);
-            if (exclusion != null)
-            {
-                if (exclusion.DefinitiveReason != null)
-                {
-                    return exclusion;
-                }
-
-                // UNKNOWN outcome: merge into the pending unknown with the
-                // keep-the-rejecting rule. Returning the checker's outcome
-                // verbatim let an abstaining unknown (e.g. unknown ethnicity)
-                // DEMOTE a pending rejecting unknown (e.g. rejecting
-                // UnlinkedCredits policy) — a fail-open via policy combination.
-                RecordUnknown(exclusion.UnknownReason, exclusion.UnknownRejects);
-            }
-
-            // 9. No definitive fail fired. Report a pending unknown-data condition
-            // recorded by an earlier abstaining gate; otherwise accept.
-            if (pendingUnknownReason != null)
-            {
-                return SceneFilterOutcome.Unknown(pendingUnknownReason, pendingUnknownRejects);
-            }
-
-            return SceneFilterOutcome.Accepted("all gates passed");
+            return (RuleVerdict.Accept, null, false);
         }
 
         // ---- helpers --------------------------------------------------------
@@ -369,22 +313,26 @@ namespace NzbDrone.Core.SceneFilters
         // Public: the scrubber's inert-config guard must use the SAME
         // "is anything configured" test as the evaluator , so a
         // divergent definition can never re-emerge.
-        public static bool HasAnyCriterion(SceneFilterSettings s) =>
-            s.AllowedSceneTypes.Count > 0 || s.DeniedSceneTypes.Count > 0 ||
-            s.AllowedPerformers.Count > 0 || s.DeniedPerformers.Count > 0 ||
-            s.RequiredBreastTypeValue != BreastTypeRequirement.Any ||
-            s.MinimumCupRank.HasValue ||
-            s.ExcludedGenders.Count > 0 || s.ExcludedEthnicities.Count > 0 ||
-            !IsInertRule(s.RequiredComposition);
+        public static bool HasAnyCriterion(SceneFilterSettings s) => HasAnyCriterion(s, null);
 
-        private static bool IsDenyOnly(SceneFilterSettings s) =>
-            s.AllowedSceneTypes.Count == 0 &&
-            s.AllowedPerformers.Count == 0 &&
-            s.RequiredBreastTypeValue == BreastTypeRequirement.Any &&
-            !s.MinimumCupRank.HasValue &&
-            s.ExcludedGenders.Count == 0 &&
-            s.ExcludedEthnicities.Count == 0 &&
-            IsInertRule(s.RequiredComposition);
+        // Rules-aware: a rules-only config (no legacy columns) is active.
+        // Must agree with the evaluator's anyConfigured definition.
+        public static bool HasAnyCriterion(SceneFilterSettings s, System.Collections.Generic.IEnumerable<SceneFilterRule> rules)
+        {
+            if (s == null) return false;
+            if ((s.AllowedSceneTypes?.Count ?? 0) > 0 || (s.DeniedSceneTypes?.Count ?? 0) > 0 ||
+                (s.AllowedPerformers?.Count ?? 0) > 0 || (s.KillList?.Count ?? 0) > 0 ||
+                s.RequiredBreastTypeValue != BreastTypeRequirement.Any ||
+                s.MinimumCupRank.HasValue ||
+                (s.ExcludedGenders?.Count ?? 0) > 0 || (s.ExcludedEthnicities?.Count ?? 0) > 0 ||
+                !IsInertRule(s.RequiredComposition))
+            {
+                return true;
+            }
+
+            return rules != null && rules.Any(r => r.HasAllowPredicates ||
+                (r.DeniedSceneTypes?.Count ?? 0) > 0 || (r.DeniedPerformers?.Count ?? 0) > 0);
+        }
 
         public static bool IsInertRule(CompositionRule r) =>
             r == null ||
@@ -503,7 +451,7 @@ namespace NzbDrone.Core.SceneFilters
         // the unlinked-credit policy by the caller, never matched on raw PersonName.
         private static bool MatchesList(Performer performer, string foreignId, List<string> list)
         {
-            if (list.Count == 0)
+            if (list == null || list.Count == 0)
             {
                 return false;
             }
@@ -544,73 +492,6 @@ namespace NzbDrone.Core.SceneFilters
 
                 return normalizedEntry == normalizedClean;
             });
-        }
-    }
-
-    // Separable module (spec step 8): gender/ethnicity exclusions. Ships with or
-    // without the PR. Resolved entities only; unknown ethnicity routes to policy
-    // rather than silently passing an active exclusion.
-    public static class PerformerAttributeExclusionChecker
-    {
-        public static SceneFilterOutcome Check(
-            List<Credit> credits,
-            Func<Credit, Performer> resolve,
-            SceneFilterSettings settings)
-        {
-            if (settings.ExcludedGenders.Count == 0 && settings.ExcludedEthnicities.Count == 0)
-            {
-                return null;
-            }
-
-            // two-pass doctrine INSIDE the checker. The old
-            // single pass returned Unknown on the FIRST unknown ethnicity, so a
-            // later performer carrying a DEFINITIVE exclusion was never examined
-            // and the scene passed under UnsetAttribute=Accept. Definitive
-            // exclusions now always win over unknown-ethnicity abstention.
-            string unknownEthnicity = null;
-
-            foreach (var credit in credits)
-            {
-                var performer = resolve(credit);
-                if (performer == null)
-                {
-                    // Unlinked: cannot evaluate; the caller's unlinked policies govern.
-                    continue;
-                }
-
-                if (settings.ExcludedGenderValues.Contains(performer.Gender))
-                {
-                    return SceneFilterOutcome.Definitive(
-                        $"excluded gender in scene: {performer.Name}");
-                }
-
-                if (settings.ExcludedEthnicities.Count > 0)
-                {
-                    if (!performer.Ethnicity.HasValue)
-                    {
-                        // TPDB coverage partial: unknown must not silently pass —
-                        // but DEFER it; keep scanning for definitive exclusions.
-                        unknownEthnicity ??=
-                            $"ethnicity unknown, cannot verify exclusion: {performer.Name}";
-                        continue;
-                    }
-
-                    if (settings.ExcludedEthnicityValues.Contains(performer.Ethnicity.Value))
-                    {
-                        return SceneFilterOutcome.Definitive(
-                            $"excluded ethnicity in scene: {performer.Name}");
-                    }
-                }
-            }
-
-            if (unknownEthnicity != null)
-            {
-                return SceneFilterOutcome.Unknown(
-                    unknownEthnicity,
-                    settings.UnsetAttribute != UnsetAttributePolicy.Accept);
-            }
-
-            return null;
         }
     }
 }

@@ -187,6 +187,18 @@ namespace NzbDrone.Core.Datastore
 
                   // Scene-filter settings singleton (migration 249). Only real columns
                   // are mapped; the computed/convenience accessors below are ignored.
+                  Mapper.Entity<SceneFilterRule>("SceneFilterRules").RegisterModel()
+                        .Ignore(r => r.RequiredComposition)
+                        .Ignore(r => r.AllowedGenderValues)
+                        .Ignore(r => r.ExcludedGenderValues)
+                        .Ignore(r => r.ExcludedEthnicityValues)
+                        .Ignore(r => r.UnlinkedCreditsPolicyValue)
+                        .Ignore(r => r.UnsetAttributePolicyValue)
+                        .Ignore(r => r.SceneTypeUnknownPolicyValue)
+                        .Ignore(r => r.RequiredBreastTypeValue)
+                        .Ignore(r => r.HasAllowPredicates)
+                        .Ignore(r => r.IsDenyOnly);
+
                   Mapper.Entity<SceneFilterSettings>("SceneFilterSettings").RegisterModel()
                         .Ignore(s => s.RequiredComposition)
                         .Ignore(s => s.RequiredBreastTypeValue)

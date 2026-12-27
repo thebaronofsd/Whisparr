@@ -153,6 +153,26 @@ Evaluation order (simplified):
 
 A globally blocked performer stays blocked no matter what a rule says — the kill list is the floor.
 
+Merge algebra (strictly ordered, terminal at A; dgx amend-4): **A** positive global veto →
+definitive reject. **Veto-unevaluable** (no metadata / credits unlinked while the kill list is
+active) → terminal hold, before any accept. **C** any rejecting unknown → hold (unknown precedes
+accept and definitive reject). **B** any rule accepts → accept. **D** deny-list match (deny-only
+or allow-carrying rule) → definitive reject. **E(a)** allow-carrying set with no accept →
+definitive reject ("no rule accepted"). **E(b)** deny-only set, all abstain → hold (fail-closed).
+Scrub deletes only on A/D/E(a). A deny-only rule never accepts. Declared deltas: deny-only +
+metadata-absent now holds (policy-gated) instead of accepting unconditionally, and deny-only
+configs no longer auto-accept — both EXECUTE-approved.
+
+Rules live in the `SceneFilterRules` table (migration 252); the legacy singleton is backfilled
+into one rule named "Default", and an empty rules table synthesizes from the legacy columns.
+Per-rule `AllowedGenders` (empty = all; `Gender.Unknown` routes through `UnsetAttributePolicy`)
+and per-rule `EthnicityOverrides` (override beats that rule's ethnicity exclusion only — never
+performer lists or the global kill list). `Gender.Unknown` (F1b mapper fix): blank/unrecognized
+TPDB genders map to Unknown instead of Female; existing rows keep coerced Female until refresh.
+Gender predicates do not drive scrub deletes until a post-fix soak confirms Unknown population.
+Scrubber and purge share ONE canonical effective-settings hash (`SceneFilterSettingsHash`);
+field changes invalidate outstanding preview tokens (fail closed at upgrade).
+
 ---
 
 ## 8. API
@@ -163,6 +183,7 @@ A globally blocked performer stays blocked no matter what a rule says — the ki
 | `PUT /api/v3/sceneFilterSettings/1` | Update settings (canonical `KillList` on the wire; legacy denied/override fields are backward-compat fallbacks). |
 | `GET /api/v3/sceneFilterSettings/genres` | Genre list for the typeahead / allow-deny pickers. |
 | `GET /api/v3/sceneFilterSettings/performerSuggestions` | Library-backed performer typeahead suggestions. |
+| `GET/POST /api/v3/sceneFilterRules`, `GET/PUT/DELETE /api/v3/sceneFilterRules/{id}` | F1 rule CRUD. |
 | `POST /api/v3/sceneFilterSettings/scrub` | Run scrub (preview / real). |
 | `POST /api/v3/sceneFilterSettings/purge` | Run purge (preview / real). |
 
@@ -175,8 +196,11 @@ A globally blocked performer stays blocked no matter what a rule says — the ki
 - **Migration 251** — canonical `KillList` column; backfills from the legacy denied ∪ override lists with
   the override-wins purge flag, preserving the exact prior semantics.
 
+- **Migration 252** — `SceneFilterRules` table; backfills the singleton into one "Default" rule.
+
 **Tests:** `src/NzbDrone.Core.Test/SceneFilters/` — evaluator, add gate, scrubber, purge, resource
-round-trip, and the F1a kill-list / block-default cases. **127 tests** pass against the feature.
+round-trip, F1a kill-list cases, and the F1/F1b/F2 merge-matrix, hash-coverage, mapper-fix, and
+ethnicity-override gates. **160 tests** pass.
 
 ---
 

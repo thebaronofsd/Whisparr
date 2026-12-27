@@ -1,3 +1,4 @@
+#pragma warning disable IDE0005
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -89,6 +90,7 @@ namespace NzbDrone.Core.SceneFilters
         private readonly IMovieMetadataRepository _metadataRepository;
         private readonly SceneFilterEvaluator _evaluator;
         private readonly ISceneFilterSettingsService _settingsService;
+        private readonly ISceneFilterRuleService _ruleService;
         private readonly Logger _logger;
 
         // In-memory preview store: a confirm is bound to the exact reviewed set.
@@ -111,7 +113,8 @@ namespace NzbDrone.Core.SceneFilters
                                    IMovieMetadataRepository metadataRepository,
                                    SceneFilterEvaluator evaluator,
                                    ISceneFilterSettingsService settingsService,
-                                   Logger logger)
+                                   Logger logger,
+                                   ISceneFilterRuleService ruleService = null)
         {
             _movieService = movieService;
             _movieRepository = movieRepository;
@@ -119,6 +122,7 @@ namespace NzbDrone.Core.SceneFilters
             _evaluator = evaluator;
             _settingsService = settingsService;
             _logger = logger;
+            _ruleService = ruleService;
         }
 
         public ScrubReport Scrub(bool dryRun = true, string previewId = null)
@@ -158,7 +162,7 @@ namespace NzbDrone.Core.SceneFilters
             // Inert-config guard : enabling the filter with no
             // criteria must not turn the daily run into a deletion job. The
             // evaluator calls such a config inert; so does the scrubber.
-            if (!SceneFilterEvaluator.HasAnyCriterion(settings))
+            if (!SceneFilterEvaluator.HasAnyCriterion(settings, _ruleService?.GetEffective(settings)))
             {
                 report.RefusalReason = "Scene filter has no criteria configured — scrub refused (inert config).";
                 _logger.Warn("Scene filter scrubber: inert config, refusing to scrub.");
@@ -505,31 +509,8 @@ namespace NzbDrone.Core.SceneFilters
         // Settings hash over the DECISION-RELEVANT fields (everything the
         // evaluator reads). Same SHA-256-over-joined-parts pattern as the
         // purge service.
-        private static string ComputeSettingsHash(SceneFilterSettings s)
-        {
-            var parts = new[]
-            {
-                s.Enabled.ToString(),
-                string.Join(",", s.AllowedSceneTypes.OrderBy(x => x, StringComparer.Ordinal)),
-                string.Join(",", s.DeniedSceneTypes.OrderBy(x => x, StringComparer.Ordinal)),
-                string.Join(",", s.AllowedPerformers.OrderBy(x => x, StringComparer.Ordinal)),
-
-                // F1a hash convergence: canonical KillList (subsumes the old
-                // DeniedPerformers projection) so any kill-list change is detected.
-                string.Join(",", (s.KillList ?? new List<string>()).OrderBy(x => x, StringComparer.Ordinal)),
-                s.RequiredBreastType ?? "",
-                s.MinimumCupRank?.ToString() ?? "",
-                string.Join(",", s.ExcludedGenders.OrderBy(x => x, StringComparer.Ordinal)),
-                string.Join(",", s.ExcludedEthnicities.OrderBy(x => x, StringComparer.Ordinal)),
-                s.UnlinkedCreditsPolicy ?? "",
-                s.UnsetAttributePolicy ?? "",
-                s.SceneTypeUnknownPolicy ?? "",
-                CompositionHashPart(s.RequiredComposition),
-            };
-
-            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("|", parts)));
-            return Convert.ToHexString(bytes);
-        }
+        private string ComputeSettingsHash(SceneFilterSettings s) =>
+            SceneFilterSettingsHash.Compute(s, _ruleService?.GetAll());
 
         private static string CompositionHashPart(CompositionRule rule) =>
             rule == null

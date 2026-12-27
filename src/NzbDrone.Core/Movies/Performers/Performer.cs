@@ -93,6 +93,10 @@ namespace NzbDrone.Core.Movies.Performers
         TransMale,
         TransFemale,
         Intersex,
-        NonBinary
+        NonBinary,
+
+        // F1b: additive — blank/unrecognized TPDB genders map here instead of
+        // being coerced to Female. Appended (not inserted) to preserve ordinals.
+        Unknown
     }
 }

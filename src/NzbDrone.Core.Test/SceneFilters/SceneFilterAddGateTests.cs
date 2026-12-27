@@ -40,6 +40,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
         private Mock<IImportListExclusionService> _exclusions;
         private Mock<IMovieService> _movieService;
         private Mock<IMovieMetadataService> _metadataService;
+        private Mock<ISceneFilterRuleService> _ruleService;
 
         [SetUp]
         public void Setup()
@@ -84,9 +85,15 @@ namespace NzbDrone.Core.SceneFilters.Tests
                 .Returns(() => _performers.ToList());
 
             // The REAL evaluator — the gate's decisions cannot diverge from the
-            // scrub/download decisions.
+            // scrub/download decisions. A rule-service mock returning no stored
+            // rules preserves the legacy synthesized-Default behavior for the
+            // settings-driven tests, while letting integration tests install
+            // explicit rules.
+            _ruleService = Mocker.GetMock<ISceneFilterRuleService>();
+            _ruleService.Setup(s => s.GetEffective(It.IsAny<SceneFilterSettings>()))
+                .Returns(() => new List<SceneFilterRule> { SceneFilterRule.SynthesizeFrom(_settings) });
             var evaluator = new SceneFilterEvaluator(
-                _creditService.Object, _performerRepository.Object, _settingsService.Object);
+                _creditService.Object, _performerRepository.Object, _settingsService.Object, _ruleService.Object);
             Mocker.SetConstant<SceneFilterEvaluator>(evaluator);
 
             Mocker.GetMock<IProvideMovieInfo>()
@@ -126,7 +133,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
             };
             _performers = new List<Performer>
             {
-                new () { Name = name, CleanName = name.ToLowerInvariant().Replace(" ", "-"), ForeignId = foreignId }
+                new () { Name = name, CleanName = name.ToLowerInvariant().Replace(" ", "-"), ForeignId = foreignId, Gender = Gender.Female }
             };
         }
 
@@ -194,6 +201,10 @@ namespace NzbDrone.Core.SceneFilters.Tests
         {
             GivenExistingSceneExclusion();
             _settings.DeniedSceneTypes = new List<string> { "anal" };
+
+            // Strict E(b) (C2): veto-only configs hold; an allow-carrying
+            // config is what makes this scene pass and clear the exclusion.
+            _settings.AllowedSceneTypes = new List<string> { "drama" };
             _metadata.Genres = new List<string> { "drama" };
 
             Subject.AddMovie(GivenNewMovie()).Should().NotBeNull();
@@ -234,6 +245,37 @@ namespace NzbDrone.Core.SceneFilters.Tests
             _exclusions.Verify(s => s.RemoveExclusion(It.IsAny<ImportListExclusion>()), Times.Never);
             _metadataService.Verify(s => s.Upsert(It.IsAny<MovieMetadata>()), Times.Never);
             _movieService.Verify(s => s.AddMovie(It.IsAny<Movie>()), Times.Never);
+        }
+
+        // ---- Ron's B4 ruling, end-to-end at the add gate ---------------------
+
+        [Test]
+        public void AcceptPlusAbstainingUnknown_AddGateHolds()
+        {
+            // Integration (not evaluator-only): one rule accepts (genre
+            // "solo") while another produces an abstaining unknown
+            // (MinimumCupRank, UnsetAttributePolicy=Accept) on a linked
+            // performer. The evaluator returns HOLD (IsAccepted=false,
+            // UnknownReason set, UnknownRejects=false, DefinitiveReason=null);
+            // the add gate must throw ValidationException, not add. Failed
+            // before the fix: the gate checked DefinitiveReason||UnknownRejects.
+            _metadata.Genres = new List<string> { "Solo" };
+
+            // Drive the HOLD through settings-level criteria: the harness
+            // builds AddMovieService (and its evaluator) before Setup's
+            // SetConstant, so the live evaluator has no rule service and
+            // synthesizes the legacy Default rule from settings. Allowed
+            // "solo" accepts; MinimumCupRank with UnsetAttributePolicy=Accept
+            // produces the abstaining unknown on the linked performer.
+            _settings.AllowedSceneTypes = new List<string> { "solo" };
+            _settings.MinimumCupRank = 5;
+            _settings.UnsetAttributePolicy = nameof(UnsetAttributePolicy.Accept);
+            GivenFetchedCredit("Good Performer", "fid-good");
+
+            Assert.Throws<ValidationException>(() => Subject.AddMovie(GivenNewMovie()));
+
+            _movieService.Verify(s => s.AddMovie(It.IsAny<Movie>()), Times.Never);
+            _metadataService.Verify(s => s.Upsert(It.IsAny<MovieMetadata>()), Times.Never);
         }
     }
 }

@@ -6,9 +6,10 @@ using NzbDrone.Core.Parser.Model;
 namespace NzbDrone.Core.SceneFilters
 {
     // Permanent gate: rejects only DEFINITIVE failures (denied genre/performer,
-    // composition mismatch, attribute/exclusion violations). Unknown-data
-    // conditions are deliberately NOT rejected here — they are deferred to the
-    // Temporary spec. This is one half of the two-spec split that makes a real
+    // composition mismatch, attribute/exclusion violations). This spec OWNS
+    // definitive rejection. Unknown-data HOLDs are deliberately NOT rejected
+    // here — they are owned by the Temporary spec (see below). This is one
+    // half of the two-spec split that makes a real
     // Permanent/Temporary distinction possible: DownloadDecisionMaker stamps the
     // CLASS-level spec.Type onto every rejection a spec produces, so a single
     // spec cannot emit both types. By splitting, definitive fails land as
@@ -43,19 +44,22 @@ namespace NzbDrone.Core.SceneFilters
                     outcome.DefinitiveReason);
             }
 
-            // No definitive failure: accept (and let the Temporary spec handle any
-            // unknown-data condition). Never reject unknown data as Permanent.
+            // No definitive failure: accept here. An unknown HOLD is NOT
+            // silently accepted overall — the Temporary spec owns and rejects
+            // it; this spec must not double-reject it as Permanent.
             return DownloadSpecDecision.Accept();
         }
     }
 
-    // Temporary gate: rejects UNKNOWN-DATA conditions (missing metadata, unlinked
-    // credits, unset attributes) ONLY when their governing policy says reject.
-    // Definitive failures are never rejected here (the Permanent spec owns them),
-    // so unknown data can never shadow a definitive fail — the Permanent spec runs
-    // the same evaluator and would already have rejected. Policy "Accept" means
-    // this gate abstains (returns Accept), NOT that the scene is accepted overall;
-    // every other gate still ran inside the evaluator before this point.
+    // Temporary gate: OWNS unknown-data HOLD rejection. This includes
+    // abstaining unknowns whose governing policy is Accept — per Ron's B4
+    // ruling, any unknown blocks accept, even under an Accept policy, so the
+    // policy governs the evaluator's internal branch only, not this decision.
+    // Definitive failures are never rejected here (the Permanent spec owns
+    // them), so unknown data can never shadow a definitive fail — the
+    // Permanent spec runs the same evaluator and would already have rejected.
+    // Exactly one spec rejects a given outcome: Permanent for definitive,
+    // Temporary for unknown HOLDs. Neither may both-reject nor both-accept.
     public class SceneMetadataFilterTemporarySpecification : IDownloadDecisionEngineSpecification
     {
         private readonly SceneFilterEvaluator _evaluator;
@@ -79,14 +83,18 @@ namespace NzbDrone.Core.SceneFilters
                 return DownloadSpecDecision.Accept();
             }
 
-            if (outcome.UnknownReason != null && outcome.UnknownRejects)
+            // Ron's B4 ruling: reject whenever an unresolved unknown exists,
+            // regardless of UnknownRejects. An abstaining unknown (policy
+            // Accept, UnknownRejects=false) is still a HOLD and must block.
+            // The Permanent spec already handled definitive failures above.
+            if (outcome.UnknownReason != null)
             {
                 return DownloadSpecDecision.Reject(
                     DownloadRejectionReason.SceneMetadataFiltered,
                     outcome.UnknownReason);
             }
 
-            // No unknown condition, or its policy is Accept: abstain.
+            // No unknown condition: accept.
             return DownloadSpecDecision.Accept();
         }
     }

@@ -45,6 +45,7 @@ namespace NzbDrone.Core.Movies
         private readonly IConfigService _configService;
         private readonly ITagRepository _tagRepository;
         private readonly ISceneFilterSettingsService _sceneFilterSettingsService;
+        private readonly ISceneFilterRuleService _sceneFilterRuleService;
         private readonly SceneFilterEvaluator _sceneFilterEvaluator;
         private readonly Logger _logger;
 
@@ -60,7 +61,8 @@ namespace NzbDrone.Core.Movies
                                 ITagRepository tagRepository,
                                 ISceneFilterSettingsService sceneFilterSettingsService,
                                 SceneFilterEvaluator sceneFilterEvaluator,
-                                Logger logger)
+                                Logger logger,
+                                ISceneFilterRuleService sceneFilterRuleService = null)
         {
             _movieService = movieService;
             _studioService = studioService;
@@ -73,6 +75,7 @@ namespace NzbDrone.Core.Movies
             _configService = configService;
             _tagRepository = tagRepository;
             _sceneFilterSettingsService = sceneFilterSettingsService;
+            _sceneFilterRuleService = sceneFilterRuleService;
             _sceneFilterEvaluator = sceneFilterEvaluator;
             _logger = logger;
         }
@@ -394,7 +397,7 @@ namespace NzbDrone.Core.Movies
 
             if (filterSettings.Enabled &&
                 addMetadata?.ItemType == ItemType.Scene &&
-                SceneFilterEvaluator.HasAnyCriterion(filterSettings))
+                SceneFilterEvaluator.HasAnyCriterion(filterSettings, _sceneFilterRuleService?.GetEffective(filterSettings)))
             {
                 SceneFilterOutcome outcome;
                 try
@@ -411,10 +414,14 @@ namespace NzbDrone.Core.Movies
                     throw new ValidationException($"Scene filter evaluation failed: {ex.Message}");
                 }
 
-                // Definitive rejects AND policy-rejecting unknowns block the add.
-                // Unknown-ACCEPT configs let the scene through (policy governs).
-                if (!outcome.IsAccepted &&
-                    (outcome.DefinitiveReason != null || outcome.UnknownRejects))
+                // Ron's B4 ruling: any unknown blocks accept, even under an
+                // Accept (abstaining) policy. The evaluator encodes that as a
+                // HOLD (IsAccepted=false with UnknownReason set and
+                // UnknownRejects=false), so block on any non-accept outcome —
+                // a definitive reject or an unknown HOLD both block. The
+                // previous DefinitiveReason||UnknownRejects check let an
+                // abstaining-unknown HOLD slip through.
+                if (!outcome.IsAccepted)
                 {
                     var reason = outcome.DefinitiveReason ?? outcome.UnknownReason;
                     _logger.Info("Scene [{0}] rejected at add: {1}", newMovie.Title, reason);

@@ -6,7 +6,12 @@ All notable changes to this fork are documented here. Upstream history lives in 
 
 Fork branch `scene-filter`, on top of upstream `eros` tip `cc3fb2abc`.
 
-### Added
+### Added (F1 + F1b + F2)
+
+- **Multiple named custom rules** (migration 252, `SceneFilterRules` table): global veto (denied scene types + kill list) terminal-first, OR-across-rules acceptance, total A/B/C/D/E(a)/E(b) merge algebra with veto-unevaluable and unknown-precedence holds (dgx amend-4). Rule CRUD at `GET/POST /api/v3/sceneFilterRules`; rule cards + Add Rule in the UI.
+- **Per-rule `AllowedGenders`** and the `Gender.Unknown` mapper fix: blank/unrecognized TPDB genders now map to `Gender.Unknown` instead of being coerced to Female; existing rows keep coerced Female until performer refresh.
+- **Per-rule `EthnicityOverrides`**: beats the rule's ethnicity exclusion only.
+- **One canonical settings hash** shared by scrubber and purge over every decision-relevant field (rules, kill list + flags, genders, ethnicities, overrides, composition, policies, purge fields).
 
 - **Scene-filter settings** (`Settings → Scene Filter`): allow/deny lists for scene types (genres) and performers, composition bounds (min/max female and male credits), required breast type, minimum cup rank, and gender/ethnicity exclusions. Singleton settings record (id 1).
 - **Blocked Performers (canonical kill list)**: a single global list of blocked performers stored as one canonical `KillList`; each entry is deny-only or deny + purge (per-entry toggle). `DeniedPerformers`/`OverridePerformers` are computed projections over it. The kill list is the floor no rule can weaken; a purge-flagged entry overrides favorite/exempt protections at purge time. Dedupe is override-wins so a purge flag is never silently dropped.
