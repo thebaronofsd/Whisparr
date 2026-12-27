@@ -4,18 +4,19 @@ All notable changes to this fork are documented here. Upstream history lives in 
 
 ## [Unreleased] — scene-filter feature
 
-Fork branch `pr/scene-filter-eros`, 3 commits on top of upstream `eros` tip `cc3fb2abc`.
+Fork branch `scene-filter`, on top of upstream `eros` tip `cc3fb2abc`.
 
 ### Added
 
 - **Scene-filter settings** (`Settings → Scene Filter`): allow/deny lists for scene types (genres) and performers, composition bounds (min/max female and male credits), required breast type, minimum cup rank, and gender/ethnicity exclusions. Singleton settings record (id 1).
+- **Blocked Performers (canonical kill list)**: a single global list of blocked performers stored as one canonical `KillList`; each entry is deny-only or deny + purge (per-entry toggle). `DeniedPerformers`/`OverridePerformers` are computed projections over it. The kill list is the floor no rule can weaken; a purge-flagged entry overrides favorite/exempt protections at purge time. Dedupe is override-wins so a purge flag is never silently dropped.
 - **Add and download gating**: the shared evaluator runs on adds and downloads. Definitive failures reject permanently; unknown-data conditions (unlinked credits, unset attributes, unknown scene type) reject temporarily only when their policy says so.
 - **Library scrub** (`POST /api/v3/sceneFilterSettings/scrub`): re-evaluates the existing library and deletes DB records only — never media files. Dry-run preview first; real runs are bound to the preview.
-- **Library purge** (`POST /api/v3/sceneFilterSettings/purge`): age-based curation with favorite, exempt-genre, and override-performer protections. Dry-run preview first; real runs are bound to the preview.
+- **Library purge** (`POST /api/v3/sceneFilterSettings/purge`): age-based curation with favorite, exempt-genre, and override-performer protections; a purge-flagged blocked performer overrides those protections. Deletes DB records only — never media files. Dry-run preview first; real runs are bound to the preview.
 - **API**: `GET/PUT /api/v3/sceneFilterSettings/1`, `GET .../genres`, `GET .../performerSuggestions` (library-backed performer typeahead).
 - **Frontend**: Scene Filter settings page, scrub and purge panels, performer typeahead, plus the React Query fetch layer (`fetchJson`, `useApiQuery`/`useApiMutation`, pending-changes store, settings hooks) the page builds on.
-- **Migrations**: 249 (scene-filter settings table + disabled singleton), 250 (purge settings columns).
-- **Tests**: 115 tests in `src/NzbDrone.Core.Test/SceneFilters/` (evaluator, add gate, scrubber, purge).
+- **Migrations**: 249 (scene-filter settings table + disabled singleton), 250 (purge settings columns), 251 (canonical kill list; backfills legacy denied ∪ override with an override-wins purge flag, preserving prior semantics).
+- **Tests**: 127 tests in `src/NzbDrone.Core.Test/SceneFilters/` (evaluator, add gate, scrubber, purge, settings-resource round-trip, and F1a kill-list / block-default cases).
 
 ### Notes
 

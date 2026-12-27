@@ -4,17 +4,20 @@
 
 ## Scene Filter (fork feature)
 
-Settings → Scene Filter lets you gate adds, downloads, library scrubs, and purges against genre, performer, composition, and attribute criteria, with unknown-data policies for data that can't be verified.
+Settings → Scene Filter lets you gate adds, downloads, library scrubs, and purges against genre, performer, composition, and attribute criteria, with unknown-data policies for data that can't be verified. One shared evaluator decides Allow / Deny / Unknown at every point, so adds, downloads, scrub, and purge never disagree.
 
+- **Blocked Performers (canonical kill list)** — a single global list of blocked performers; each entry is deny-only or **deny + purge** (a per-entry toggle). The kill list is the floor no rule can weaken, and a purge-flagged entry overrides favorite/exempt protections at purge time.
 - **Allow/deny lists** — scene types (genres) and performers (by ID or name, resolved by exact clean-name match).
 - **Composition** — min/max female and male credit counts.
 - **Attribute criteria** — required breast type and minimum cup rank. Note: upstream `eros` no longer stores these fields on performers, so they route to the unknown-data policy rather than a definitive pass/fail.
 - **Attribute exclusions** — by gender and ethnicity.
-- **Unknown-data policies** — `Accept` / `RejectTemporary` for unlinked credits, unset attributes, and unknown scene type. Definitive failures reject permanently; policy-rejecting unknowns reject temporarily.
-- **Scrub** — re-evaluates the existing library and deletes DB records (never media files) for scenes that fail, dry-run preview first.
-- **Purge** — age-based curation: removes scenes older than a threshold unless they're favorited, exempt by genre, or from override performers. Dry-run preview first; real runs are bound to the preview.
+- **Unknown-data policies** — `Accept` / `RejectTemporary` for unlinked credits, unset attributes, and unknown scene type. Definitive failures reject permanently; policy-rejecting unknowns reject temporarily. A scene with no metadata holds, never silently passes.
+- **Scrub** — re-evaluates the existing library and deletes DB records (never media files) for scenes that fail; dry-run preview first, real runs bound to the preview, fail-closed on unknown.
+- **Purge (library purge utility)** — age-based curation: removes scenes older than a threshold unless they're favorited, exempt by genre, or from override performers. A purge-flagged blocked performer overrides those protections. Deletes DB records only — never media files. Dry-run preview first; real runs are bound to the preview.
 - **API** — `GET/PUT /api/v3/sceneFilterSettings/1`, `GET .../genres`, `GET .../performerSuggestions`, `POST .../scrub`, `POST .../purge`.
-- **Migrations** — 249 (settings table + singleton), 250 (purge columns). 115 tests in `src/NzbDrone.Core.Test/SceneFilters/`.
+- **Migrations** — 249 (settings table + singleton), 250 (purge columns), 251 (canonical kill list). **127 tests** in `src/NzbDrone.Core.Test/SceneFilters/`.
+
+Full reference — criteria, kill-list semantics, scrub/purge guarantees, evaluation order, and API — in **[docs/scene-filter.md](docs/scene-filter.md)**.
 
 ## Upstream Whisparr
 
