@@ -26,6 +26,7 @@ import BlockedPerformersList, {
   decodeName,
   isPurgeFlagged,
 } from './BlockedPerformersList';
+import LibraryRefreshPanel from './LibraryRefreshPanel';
 import PerformerTypeahead from './PerformerTypeahead';
 import PurgePanel from './PurgePanel';
 import ScrubPanel from './ScrubPanel';
@@ -541,6 +542,14 @@ function SceneFilterSettings() {
               </FormGroup>
 
               <PurgePanel purgeEnabled={Boolean(settings.purgeEnabled.value)} />
+            </FieldSet>
+
+            <FieldSet legend={translate('SceneFilterLibraryRefresh')}>
+              <p className={styles.hint}>
+                {translate('LibraryRefreshHelpText')}
+              </p>
+
+              <LibraryRefreshPanel />
             </FieldSet>
 
             <FieldSet legend={translate('SceneFilterScrub')}>

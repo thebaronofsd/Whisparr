@@ -28,16 +28,19 @@ namespace Whisparr.Api.V3.SceneFilters
         private readonly ISceneFilterScrubber _scrubber;
         private readonly ISceneFilterPurgeService _purgeService;
         private readonly ISceneFilterPerformerSuggestionService _suggestionService;
+        private readonly ISceneFilterLibraryRefreshService _libraryRefreshService;
 
         public SceneFilterSettingsController(ISceneFilterSettingsService service,
                                              ISceneFilterScrubber scrubber,
                                              ISceneFilterPurgeService purgeService,
-                                             ISceneFilterPerformerSuggestionService suggestionService)
+                                             ISceneFilterPerformerSuggestionService suggestionService,
+                                             ISceneFilterLibraryRefreshService libraryRefreshService)
         {
             _service = service;
             _scrubber = scrubber;
             _purgeService = purgeService;
             _suggestionService = suggestionService;
+            _libraryRefreshService = libraryRefreshService;
         }
 
         [HttpGet("{id:int}")]
@@ -114,6 +117,27 @@ namespace Whisparr.Api.V3.SceneFilters
             return _purgeService.Purge(dryRun, request?.PreviewId);
         }
 
+        // Full-library rescan trigger (F3 v2). Deliberate administrative action:
+        // forces configured Plex servers to rescan their movie sections at the
+        // section-root level, so removed scenes drop out of the media server
+        // library. NOT per-movie: no movie iteration, no per-title Emby "Deleted"
+        // (purge already notifies via the automatic event chain). Emby/Jellyfin
+        // rescan is blocked pending a new MediaBrowserProxy method (see service);
+        // Emby servers are reported as skipped, never claimed rescanned.
+        // Ron ruling 2026-12-27: explicit BUTTON, NOT automatic-on-purge.
+        //
+        // SAFETY DEFAULT: dryRun is opt-OUT, never opt-in — a bodyless POST, an
+        // empty body, or an absent flag all run a non-sending preview. A real
+        // rescan requires dryRun:false EXPLICITLY. Best-effort: a throwing server
+        // is recorded as a failure and reported, never propagated. No server
+        // configured => fail-open report, never a silent success claim.
+        [HttpPost("refreshLibrary")]
+        public LibraryRefreshReport RefreshLibrary([FromBody] LibraryRefreshRequest request = null)
+        {
+            var dryRun = request?.DryRun ?? true;
+            return _libraryRefreshService.Refresh(dryRun);
+        }
+
         // Library-backed performer suggestions for the favorites/exclusions
         // autocomplete. Only performers present in scenes that have local files;
         // filtered by term (empty => most frequent first).
@@ -144,6 +168,13 @@ namespace Whisparr.Api.V3.SceneFilters
         // Required for a real run: the previewId returned by a prior dry run.
         // Binds the delete to the exact reviewed movie set + settings hash.
         public string PreviewId { get; set; }
+    }
+
+    public class LibraryRefreshRequest
+    {
+        // Nullable so an absent/empty body deserializes to null => dry run (preview only,
+        // nothing sent to Plex/Emby). A real refresh requires an explicit false.
+        public bool? DryRun { get; set; }
     }
 
     public class SceneFilterGenresResource
