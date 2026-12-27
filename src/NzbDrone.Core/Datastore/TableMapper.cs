@@ -25,7 +25,12 @@ namespace NzbDrone.Core.Datastore
             where TEntity : ModelBase
         {
             var type = typeof(TEntity);
-            TableMap.Add(type, tableName);
+
+            // Idempotent registration: Map() may be invoked more than once (the
+            // DbFactory static ctor and a test that ensures the mapper is populated).
+            // Re-registering the same entity must not throw — overwrite with the same
+            // table name rather than Add(), which rejects duplicates.
+            TableMap[type] = tableName;
 
             if (IgnoreList.TryGetValue(type, out var list))
             {
