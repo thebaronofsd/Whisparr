@@ -34,7 +34,11 @@ namespace Whisparr.Api.V3.SceneFilters
         [HttpPost]
         public SceneFilterRule Post([FromBody] SceneFilterRule rule)
         {
-            if (rule == null) return null;
+            if (rule == null)
+            {
+                return null;
+            }
+
             return _service.Save(rule);
         }
 
