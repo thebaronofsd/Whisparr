@@ -223,6 +223,25 @@ ethnicity-override gates. **160 tests** pass.
 
 ---
 
+## 9. Discover Performers — TPDB-only (F6, no migration)
+
+A "Discover Performers" panel searches TPDB through the existing SkyHook
+`performer/search` (`SkyHookProxy.SearchForNewPerformer`) via a thin proxied
+endpoint (`GET /api/v3/sceneFilterDiscover/search`), 5-minute per-term cache,
+10 upstream searches/minute. It is **off by default**:
+`WHISPARR_SCENE_FILTER_DISCOVER_ENABLED=true` enables it (403 otherwise).
+
+- **Block** writes the canonical `KillList` **deny-only**
+  (`PurgeOverride=false`). It never upgrades or downgrades an existing flag.
+  Enabling the purge flag requires an explicit `confirmed:true` request
+  (`POST /sceneFilterDiscover/purgeFlag`) with an inline confirm in the UI —
+  a one-click Block is never a mass-delete surface.
+- **Star** adds to `FavoritePerformers` (purge protection) and, optionally,
+  to one named rule's `AllowedPerformers` (add-gate allow). One storage,
+  two projections; no second favorites store.
+- No IMDb provider exists in the fork and none is built; discovery is
+  TPDB/SkyHook only.
+
 ## 10. Provenance
 
 This feature was designed and built with a **Mixture-of-Agents (MoA)** process: a local multi-model

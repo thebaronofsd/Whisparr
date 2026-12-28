@@ -26,6 +26,7 @@ import BlockedPerformersList, {
   decodeName,
   isPurgeFlagged,
 } from './BlockedPerformersList';
+import DiscoverPerformers from './DiscoverPerformers';
 import LibraryRefreshPanel from './LibraryRefreshPanel';
 import PerformerTypeahead from './PerformerTypeahead';
 import PurgePanel from './PurgePanel';
@@ -551,6 +552,10 @@ function SceneFilterSettings() {
               </p>
 
               <LibraryRefreshPanel />
+            </FieldSet>
+
+            <FieldSet legend={translate('Discover')}>
+              <DiscoverPerformers />
             </FieldSet>
 
             <FieldSet legend={translate('SceneFilterRules')}>
