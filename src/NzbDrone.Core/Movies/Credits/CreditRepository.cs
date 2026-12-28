@@ -9,6 +9,7 @@ namespace NzbDrone.Core.Movies.Credits
     public interface ICreditRepository : IBasicRepository<Credit>
     {
         List<Credit> FindByMovieMetadataId(int movieId);
+        List<Credit> FindAllByMovieMetadataIdRaw(int movieId);
         List<Credit> GetPerformerMovies(string performerForeignId);
         void DeleteForMovies(List<int> movieIds);
     }
@@ -33,6 +34,32 @@ namespace NzbDrone.Core.Movies.Credits
                     var creditPerformer = new CreditPerformer();
                     creditPerformer.Name = performer.Name;
                     credit.Performer = creditPerformer;
+
+                    return credit;
+                }).ToList();
+        }
+
+        // LEFT JOIN variant: returns EVERY credit row for the metadata id,
+        // including credits whose PerformerForeignId has no Performer row
+        // (Performer stays null for those). Quota path only — the age path
+        // keeps FindByMovieMetadataId's inner-join shape.
+        public List<Credit> FindAllByMovieMetadataIdRaw(int movieMetadataId)
+        {
+            var builder = new SqlBuilder(_database.DatabaseType)
+                .LeftJoin<Credit, Performer>((c, p) => c.PerformerForeignId == p.ForeignId)
+                .Where<Credit>(x => x.MovieMetadataId == movieMetadataId);
+
+            return _database.QueryJoined<Credit, Performer>(
+                builder,
+                (credit, performer) =>
+                {
+                    if (performer != null)
+                    {
+                        var creditPerformer = new CreditPerformer();
+                        creditPerformer.Name = performer.Name;
+                        creditPerformer.ForeignId = performer.ForeignId;
+                        credit.Performer = creditPerformer;
+                    }
 
                     return credit;
                 }).ToList();

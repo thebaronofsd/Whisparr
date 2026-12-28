@@ -114,7 +114,12 @@ namespace Whisparr.Api.V3.SceneFilters
         public PurgeReport Purge([FromBody] PurgeRequest request = null)
         {
             var dryRun = request?.DryRun ?? true;
-            return _purgeService.Purge(dryRun, request?.PreviewId);
+
+            // Attended manual trigger only: quota eviction (when enabled)
+            // rides this path via the preview-token + hash gate. The
+            // unattended TaskManager path calls Purge() and never evicts
+            // for quota (F5 manual-only).
+            return _purgeService.PurgeAttended(dryRun, request?.PreviewId);
         }
 
         // Full-library rescan trigger (F3 v2). Deliberate administrative action:

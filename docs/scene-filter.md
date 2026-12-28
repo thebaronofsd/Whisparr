@@ -138,6 +138,25 @@ API: `POST /api/v3/sceneFilterSettings/purge`.
 
 ---
 
+## 6.5 Quotas — library-wide planner (F5, migration 253)
+
+When `QuotaEnabled`, the manual purge endpoint plans library-wide evictions to bring the
+library under `QuotaMaxTitles` and/or `QuotaMaxSizeGb` (title size = sum of its
+`MovieFile.Size`). Quota eviction is **manual-only**: the scheduled unattended purge never
+evicts for quota. Eviction rides the same preview-token + settings-hash gate as purge, and
+a mass-delete breaker (`max(50, 25% of scanned)`) refuses the whole plan rather than
+partial-executing. Precedence: PurgeOverride-kill entries evict regardless of protections;
+favorites, `PurgeExemptGenres`, and `QuotaExempt*` (genres prefix-matched, titles as
+case-insensitive substring patterns) shield; otherwise oldest-first. Unknown-size titles
+are kept and reported. The titles cap is soft (Q3): over-quota warns and continues — no
+add-time hard block. Overshoot reports `library X% over quota; enable purge or trim.`
+All quota fields are covered by the canonical settings hash.
+
+Frontend quota settings UI: deferred (named follow-up in the F5 build report) — the API
+boundary already exposes and validates the quota fields.
+
+---
+
 ## 7. Rules (multiple named custom rules)
 
 Beyond the global veto layer (denied scene types + global kill list), the filter supports **multiple

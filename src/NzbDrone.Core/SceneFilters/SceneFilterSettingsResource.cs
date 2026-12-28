@@ -60,6 +60,15 @@ namespace NzbDrone.Core.SceneFilters
         public List<string> OverridePerformers { get; set; } = new ();
         public List<string> PurgeExemptGenres { get; set; } = new ();
 
+        // F5 library quotas (migration 253). QuotaExemptGenres are
+        // prefix-matched; QuotaExemptTitles are substring patterns.
+        public bool QuotaEnabled { get; set; }
+        public int? QuotaMaxTitles { get; set; }
+        public double? QuotaMaxSizeGb { get; set; }
+        public List<string> QuotaExemptGenres { get; set; } = new ();
+        public List<string> QuotaExemptPerformers { get; set; } = new ();
+        public List<string> QuotaExemptTitles { get; set; } = new ();
+
         public string UnlinkedCreditsPolicy { get; set; }
         public string UnsetAttributePolicy { get; set; }
         public string SceneTypeUnknownPolicy { get; set; }
@@ -94,6 +103,12 @@ namespace NzbDrone.Core.SceneFilters
                 FavoritePerformers = entity.FavoritePerformers.ToList(),
                 OverridePerformers = entity.OverridePerformers.ToList(),
                 PurgeExemptGenres = entity.PurgeExemptGenres.ToList(),
+                QuotaEnabled = entity.QuotaEnabled,
+                QuotaMaxTitles = entity.QuotaMaxTitles,
+                QuotaMaxSizeGb = entity.QuotaMaxSizeGb,
+                QuotaExemptGenres = entity.QuotaExemptGenres.ToList(),
+                QuotaExemptPerformers = entity.QuotaExemptPerformers.ToList(),
+                QuotaExemptTitles = entity.QuotaExemptTitles.ToList(),
                 UnlinkedCreditsPolicy = entity.UnlinkedCreditsPolicy,
                 UnsetAttributePolicy = entity.UnsetAttributePolicy,
                 SceneTypeUnknownPolicy = entity.SceneTypeUnknownPolicy
@@ -141,6 +156,13 @@ namespace NzbDrone.Core.SceneFilters
                 PurgeAfterMonths = PurgeAfterMonths > 0 ? PurgeAfterMonths : 3,
                 FavoritePerformers = NormalizePerformerList(FavoritePerformers),
                 PurgeExemptGenres = NormalizeGenreList(PurgeExemptGenres),
+                QuotaEnabled = QuotaEnabled,
+                QuotaMaxTitles = QuotaMaxTitles,
+                QuotaMaxSizeGb = QuotaMaxSizeGb,
+                QuotaExemptGenres = NormalizeGenreList(QuotaExemptGenres),
+                QuotaExemptPerformers = NormalizePerformerList(QuotaExemptPerformers),
+                QuotaExemptTitles = Dedupe((QuotaExemptTitles ?? new List<string>())
+                    .Select(v => v?.Trim()).Where(v => !string.IsNullOrEmpty(v))),
 
                 UnlinkedCreditsPolicy = UnlinkedCreditsPolicy?.Trim(),
                 UnsetAttributePolicy = UnsetAttributePolicy?.Trim(),
@@ -174,6 +196,17 @@ namespace NzbDrone.Core.SceneFilters
             if (r.PurgeAfterMonths < 1)
             {
                 errors.Add("PurgeAfterMonths must be >= 1");
+            }
+
+            // F5 quota validation: caps, when present, must be positive.
+            if (r.QuotaMaxTitles.HasValue && r.QuotaMaxTitles.Value < 1)
+            {
+                errors.Add("QuotaMaxTitles must be >= 1");
+            }
+
+            if (r.QuotaMaxSizeGb.HasValue && r.QuotaMaxSizeGb.Value <= 0)
+            {
+                errors.Add("QuotaMaxSizeGb must be > 0");
             }
 
             return errors;

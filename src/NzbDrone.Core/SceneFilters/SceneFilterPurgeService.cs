@@ -88,11 +88,29 @@ namespace NzbDrone.Core.SceneFilters
         public List<string> FavoriteTitles { get; set; } = new ();
         public List<string> OverrideTitles { get; set; } = new ();
         public List<string> BlockedPathTitles { get; set; } = new ();
+
+        // F5 quota (attended preview-confirm only; never the unattended path).
+        public int QuotaScanned { get; set; }
+        public int QuotaWouldEvict { get; set; }
+        public int QuotaEvicted { get; set; }
+        public bool QuotaBreakerRefused { get; set; }
+        public string QuotaWarning { get; set; }
+        public List<string> QuotaUnknownSizeTitles { get; set; } = new ();
+        public List<string> QuotaProtectedTitles { get; set; } = new ();
+        public List<string> QuotaUnknownAddedTitles { get; set; } = new ();
+        public List<string> QuotaUnresolvableCreditsTitles { get; set; } = new ();
+        public int QuotaFilesScanned { get; set; } // distinct from age-path FilesScanned meaning
+        public string QuotaNote { get; set; } // e.g. quota-only dispatch surfacing
     }
 
     public interface ISceneFilterPurgeService
     {
         PurgeReport Purge(bool dryRun = false, string previewId = null);
+
+        // Attended-only variant (API manual trigger). When quota is enabled
+        // the quota planner runs instead of the age purge; the unattended
+        // TaskManager path uses the 2-arg overload and never evicts for quota.
+        PurgeReport PurgeAttended(bool dryRun = false, string previewId = null);
     }
 
     public class SceneFilterPurgeService : ISceneFilterPurgeService, IExecute<SceneFilterPurgeCommand>
@@ -132,6 +150,19 @@ namespace NzbDrone.Core.SceneFilters
             // import landing between scan and confirm must not be
             // deleted unreviewed).
             public Dictionary<int, HashSet<int>> FileIdsByMovie = new ();
+
+            // movieId -> fileId -> (Size, RelativePath) at scan time. Confirm
+            // refuses a title whose previewed files were replaced in place
+            // (same id, different size/path) — the id-only guard misses that.
+            public Dictionary<int, Dictionary<int, FileFingerprint>> FileFingerprintsByMovie = new ();
+
+            public sealed class FileFingerprint
+            {
+                public long Size;
+                public string RelativePath;
+            }
+
+            public bool IsQuota; // F5: preview minted by the quota planner
         }
 
         public SceneFilterPurgeService(IMovieService movieService,
@@ -159,9 +190,18 @@ namespace NzbDrone.Core.SceneFilters
 
         public PurgeReport Purge(bool dryRun = false, string previewId = null)
         {
-            var report = new PurgeReport { DryRun = dryRun };
+            // Unattended / legacy entry: age purge only. Quota eviction is
+            // manual-only (F5) and rides PurgeAttended.
+            return PurgeCoreInternal(report: new PurgeReport { DryRun = dryRun }, dryRun, previewId, attended: false);
+        }
 
-            // --- Single-flight: never run two purges concurrently. ---
+        public PurgeReport PurgeAttended(bool dryRun = false, string previewId = null)
+        {
+            return PurgeCoreInternal(report: new PurgeReport { DryRun = dryRun }, dryRun, previewId, attended: true);
+        }
+
+        private PurgeReport PurgeCoreInternal(PurgeReport report, bool dryRun, string previewId, bool attended)
+        {
             if (Interlocked.Exchange(ref _running, 1) == 1)
             {
                 report.AlreadyRunning = true;
@@ -172,12 +212,302 @@ namespace NzbDrone.Core.SceneFilters
 
             try
             {
+                if (attended)
+                {
+                    var s = _settingsService.GetSettings();
+                    if (s.Enabled && s.QuotaEnabled)
+                    {
+                        report.QuotaNote = "quota active; manual age-purge suspended while QuotaEnabled";
+                        return QuotaPurgeCore(report, dryRun, previewId);
+                    }
+                }
+
                 return PurgeCore(report, dryRun, previewId);
             }
             finally
             {
                 Interlocked.Exchange(ref _running, 0);
             }
+        }
+
+        // F5 quota path — ATTENDED ONLY (called solely from PurgeAttended).
+        // Decoupled from FavoritePerformers / age rails; protected by the
+        // planner breaker + this preview-token + settings-hash gate.
+        private PurgeReport QuotaPurgeCore(PurgeReport report, bool dryRun, string previewId)
+        {
+            var settings = _settingsService.GetSettings();
+            if (!settings.Enabled || !settings.QuotaEnabled)
+            {
+                report.RefusalReason = "Scene filter or quota is disabled.";
+                return report;
+            }
+
+            if (!dryRun && !settings.PurgeEnabled)
+            {
+                // PurgeEnabled is the master kill-switch: real eviction refused,
+                // but a dry-run scan below still reports. Build inputs first so
+                // the report is populated, then refuse before any token work.
+                var snapshotOff = BuildQuotaInputs();
+                var planOff = SceneFilterQuotaPlanner.Plan(settings, snapshotOff.Titles);
+                report.QuotaScanned = planOff.Scanned;
+                report.QuotaWouldEvict = planOff.EvictionIds.Count;
+                report.QuotaWarning = planOff.Warning ?? "Purge is disabled (PurgeEnabled=false); quota eviction refused — dry-run scan only.";
+                report.QuotaUnknownSizeTitles = planOff.UnknownSizeTitles;
+                report.QuotaProtectedTitles = planOff.ProtectedTitles;
+                report.RefusalReason = "Purge is disabled (PurgeEnabled=false) — quota eviction refused.";
+                return report;
+            }
+
+            PreviewEntry preview = null;
+            if (!dryRun)
+            {
+                if (string.IsNullOrWhiteSpace(previewId))
+                {
+                    report.RefusalReason = "A real quota purge requires a preview id from a dry-run scan. Run a scan first.";
+                    return report;
+                }
+
+                if (!_previews.TryRemove(previewId, out preview) || preview == null || !preview.IsQuota ||
+                    (DateTime.UtcNow - preview.CreatedUtc).TotalMinutes > PreviewTtlMinutes)
+                {
+                    report.RefusalReason = "Preview expired or not found — run a fresh scan before confirming.";
+                    return report;
+                }
+            }
+
+            var snapshot = BuildQuotaInputs();
+            var inputs = snapshot.Titles;
+            var plan = SceneFilterQuotaPlanner.Plan(settings, inputs);
+            report.QuotaScanned = plan.Scanned;
+            report.QuotaWouldEvict = plan.EvictionIds.Count;
+            report.QuotaWarning = plan.Warning;
+            report.QuotaUnknownSizeTitles = plan.UnknownSizeTitles;
+            report.QuotaProtectedTitles = plan.ProtectedTitles;
+            report.QuotaFilesScanned = inputs.Sum(t => t.HasFiles ? 1 : 0);
+            report.QuotaUnknownAddedTitles = plan.UnknownAddedTitles;
+            report.QuotaUnresolvableCreditsTitles = plan.UnresolvableCreditsTitles;
+            if (!settings.QuotaMaxTitles.HasValue && !settings.QuotaMaxSizeGb.HasValue)
+            {
+                report.QuotaNote = string.IsNullOrEmpty(report.QuotaNote) ? "quotas are enabled but no cap is set" : report.QuotaNote + "; quotas are enabled but no cap is set";
+                report.QuotaWarning = report.QuotaWarning ?? "quotas are enabled but no cap is set";
+            }
+
+            if (plan.BreakerRefused)
+            {
+                report.QuotaBreakerRefused = true;
+                report.RefusalReason = plan.BreakerReason;
+                report.QuotaWarning = plan.Warning;
+                return report;
+            }
+
+            var settingsHash = ComputeSettingsHash(settings);
+            if (dryRun)
+            {
+                var newPreviewId = Guid.NewGuid().ToString("N");
+                PrunePreviews();
+                _previews[newPreviewId] = new PreviewEntry
+                {
+                    MovieIds = plan.EvictionIds.ToList(),
+                    SettingsHash = settingsHash,
+                    CreatedUtc = DateTime.UtcNow,
+                    IsQuota = true,
+                    FileIdsByMovie = BuildQuotaFileIdsFromSnapshot(snapshot.FilesByMovie, plan.EvictionIds),
+                    FileFingerprintsByMovie = BuildQuotaFileFingerprintsFromSnapshot(snapshot.FilesByMovie, plan.EvictionIds)
+                };
+                report.PreviewId = newPreviewId;
+                report.SettingsHash = settingsHash;
+                report.MovieIds = plan.EvictionIds.ToList();
+                _logger.Info("Scene filter quota (DRY RUN): would evict {0} of {1} scanned ({2} protected, {3} unknown-size). PreviewId={4}",
+                    plan.EvictionIds.Count,
+                    plan.Scanned,
+                    plan.ProtectedTitles.Count,
+                    plan.UnknownSizeTitles.Count,
+                    newPreviewId);
+                return report;
+            }
+
+            if (preview == null)
+            {
+                report.RefusalReason = "Preview expired or not found — run a fresh scan before confirming.";
+                return report;
+            }
+
+            try
+            {
+                if (preview.SettingsHash != settingsHash)
+                {
+                    report.RefusalReason = "Settings changed since the scan — run a fresh scan before confirming.";
+                    return report;
+                }
+
+                // Re-plan fresh and intersect with the reviewed set.
+                var reviewSet = preview.MovieIds.Where(plan.EvictionIds.Contains).ToList();
+                var allMoviePaths = _movieRepository.All()
+                    .Where(m => !string.IsNullOrWhiteSpace(m.Path))
+                    .ToDictionary(m => m.Id, m => m.Path);
+                var deleted = 0;
+                foreach (var movieId in reviewSet)
+                {
+                    try
+                    {
+                    if (ComputeSettingsHash(_settingsService.GetSettings()) != preview.SettingsHash)
+                    {
+                        report.RefusalReason = "Settings changed during the run — remaining titles were not evicted.";
+                        break;
+                    }
+
+                    var movie = _movieRepository.Find(movieId);
+                    if (movie == null)
+                    {
+                        continue;
+                    }
+
+                    if (!IsPathSafeToDelete(movie.Path, movieId, allMoviePaths, report))
+                    {
+                        continue;
+                    }
+
+                    if (!preview.FileIdsByMovie.TryGetValue(movie.Id, out var previewedIds))
+                    {
+                        report.Errors++;
+                        continue;
+                    }
+
+                    var currentFiles = _mediaFileService.GetFilesByMovie(movie.Id);
+                    if (currentFiles.Select(f => f.Id).Any(id => !previewedIds.Contains(id)))
+                    {
+                        report.Errors++;
+                        continue;
+                    }
+
+                    // Same-ID replacement guard: previewed files must still match
+                    // their scan-time size + relative path.
+                    if (preview.FileFingerprintsByMovie.TryGetValue(movie.Id, out var fingerprints))
+                    {
+                        var changed = fingerprints.Any(kv =>
+                        {
+                            var current = currentFiles.FirstOrDefault(f => f.Id == kv.Key);
+                            return current == null || current.Size != kv.Value.Size ||
+                                !string.Equals(current.RelativePath, kv.Value.RelativePath, StringComparison.Ordinal);
+                        });
+                        if (changed)
+                        {
+                            report.Errors++;
+                            continue;
+                        }
+                    }
+
+                    if (!DeleteSceneFilesAndRecord(movie, previewedIds))
+                    {
+                        report.SkippedIdentityChanged++;
+                        continue;
+                    }
+
+                    deleted++;
+                    }
+                    catch (Exception ex)
+                    {
+                        report.Errors++;
+                        _logger.Error("Scene filter quota: failed to evict title {0}: {1}", movieId, ex.Message);
+                    }
+                }
+
+                report.QuotaEvicted = deleted;
+                report.Purged = deleted;
+                return report;
+            }
+            finally
+            {
+                _previews.TryRemove(previewId, out _);
+            }
+        }
+
+        private sealed class QuotaSnapshot
+        {
+            public List<SceneFilterQuotaPlanner.QuotaTitle> Titles { get; set; } = new ();
+            public Dictionary<int, List<MovieFile>> FilesByMovie { get; set; } = new ();
+        }
+
+        // Single file snapshot: the same GetAllMovieFiles() read sizes the plan
+        // and binds the token's file set — no second snapshot can drift.
+        private QuotaSnapshot BuildQuotaInputs()
+        {
+            var allFiles = _mediaFileService.GetAllMovieFiles();
+            var filesByMovie = allFiles.GroupBy(f => f.MovieId).ToDictionary(g => g.Key, g => g.ToList());
+            var movies = _movieRepository.All().ToList();
+            var metadataIds = movies.Where(m => m.MovieMetadataId > 0).Select(m => m.MovieMetadataId).Distinct().ToList();
+            var metadataLookup = metadataIds.Count == 0
+                ? new Dictionary<int, MovieMetadata>()
+                : _metadataRepository.Get(metadataIds).ToDictionary(m => m.Id);
+            var result = new List<SceneFilterQuotaPlanner.QuotaTitle>();
+            foreach (var movie in movies)
+            {
+                var keys = new List<string>();
+                var creditsUnresolvable = false;
+                if (movie.MovieMetadataId <= 0 || !metadataLookup.TryGetValue(movie.MovieMetadataId, out var meta))
+                {
+                    creditsUnresolvable = true; // fail closed: no metadata
+                }
+                else
+                {
+                    List<Credit> credits = null;
+                    try
+                    {
+                        credits = _creditService.GetAllCreditsForMovieMetadataRaw(meta.Id);
+                    }
+                    catch
+                    {
+                        credits = null;
+                    }
+
+                    if (credits == null || credits.Count == 0 || !CreditsAllResolve(credits))
+                    {
+                        creditsUnresolvable = true; // fail closed: no/unresolvable credits
+                    }
+                    else
+                    {
+                        foreach (var credit in credits)
+                        {
+                            if (!string.IsNullOrWhiteSpace(credit.Performer?.Name))
+                            {
+                                keys.Add(SceneFilterEvaluator.NormalizeName(credit.Performer.Name));
+                            }
+
+                            if (!string.IsNullOrWhiteSpace(credit.PerformerForeignId))
+                            {
+                                keys.Add(credit.PerformerForeignId.ToLowerInvariant());
+                            }
+                        }
+                    }
+                }
+
+                filesByMovie.TryGetValue(movie.Id, out var files);
+                result.Add(new SceneFilterQuotaPlanner.QuotaTitle
+                {
+                    Id = movie.Id,
+                    Title = movie.Title,
+                    Added = movie.Added,
+                    Genres = metadataLookup.TryGetValue(movie.MovieMetadataId, out var md) ? md.Genres : new List<string>(),
+                    PerformerKeys = keys,
+                    HasFiles = files != null && files.Count > 0,
+                    CreditsUnresolvable = creditsUnresolvable,
+                    TotalSizeBytes = files == null || files.Count == 0 ? (long?)null : files.Sum(f => f.Size)
+                });
+            }
+
+            return new QuotaSnapshot { Titles = result, FilesByMovie = filesByMovie };
+        }
+
+        private Dictionary<int, HashSet<int>> BuildQuotaFileIdsFromSnapshot(Dictionary<int, List<MovieFile>> filesByMovie, List<int> movieIds)
+        {
+            return filesByMovie.Where(kv => movieIds.Contains(kv.Key))
+                .ToDictionary(kv => kv.Key, kv => kv.Value.Select(f => f.Id).ToHashSet());
+        }
+
+        private Dictionary<int, Dictionary<int, PreviewEntry.FileFingerprint>> BuildQuotaFileFingerprintsFromSnapshot(Dictionary<int, List<MovieFile>> filesByMovie, List<int> movieIds)
+        {
+            return filesByMovie.Where(kv => movieIds.Contains(kv.Key))
+                .ToDictionary(kv => kv.Key, kv => kv.Value.ToDictionary(f => f.Id, f => new PreviewEntry.FileFingerprint { Size = f.Size, RelativePath = f.RelativePath }));
         }
 
         private PurgeReport PurgeCore(PurgeReport report, bool dryRun, string previewId)
@@ -261,7 +591,7 @@ namespace NzbDrone.Core.SceneFilters
                     return report;
                 }
 
-                if (!_previews.TryRemove(previewId, out preview) ||
+                if (!_previews.TryRemove(previewId, out preview) || preview.IsQuota ||
                     (DateTime.UtcNow - preview.CreatedUtc).TotalMinutes > PreviewTtlMinutes)
                 {
                     report.RefusalReason = "Preview expired or not found — run a fresh scan before confirming.";

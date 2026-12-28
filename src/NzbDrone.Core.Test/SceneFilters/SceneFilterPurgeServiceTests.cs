@@ -92,6 +92,7 @@ namespace NzbDrone.Core.SceneFilters.Tests
             _metadataRepository.Setup(m => m.Get(It.IsAny<int>()))
                 .Returns((int id) => _libraryMetadata.FirstOrDefault(m => m.Id == id));
             _creditService.Setup(m => m.GetAllCreditsForMovieMetadata(It.IsAny<int>())).Returns(new List<Credit>());
+            _creditService.Setup(m => m.GetAllCreditsForMovieMetadataRaw(It.IsAny<int>())).Returns(new List<Credit>());
             _performerRepository.Setup(m => m.FindByForeignIds(It.IsAny<List<string>>())).Returns(new List<Performer>());
             _performerRepository.Setup(m => m.FindByCleanNameExact(It.IsAny<string>())).Returns((Performer)null);
 
@@ -161,8 +162,23 @@ namespace NzbDrone.Core.SceneFilters.Tests
                 .Returns(_allFiles.Where(f => f.MovieId == movieId).ToList());
         }
 
-        private void GivenCredits(int metadataId, params Credit[] credits) =>
+        private void GivenCredits(int metadataId, params Credit[] credits)
+        {
             _creditService.Setup(m => m.GetAllCreditsForMovieMetadata(metadataId)).Returns(credits.ToList());
+            _creditService.Setup(m => m.GetAllCreditsForMovieMetadataRaw(metadataId)).Returns(credits.ToList());
+        }
+
+        // Discriminating wiring for the mixed-resolution case: the inner-join
+        // mock returns ONLY credits that resolve to a Performer (the ghost is
+        // dropped, as the real inner join does); the raw/LEFT-join mock returns
+        // EVERY credit, ghost included (Performer null). A quota path reading
+        // the inner-join method therefore never sees the ghost and evicts.
+        private void GivenCreditsMixedResolution(int metadataId, Credit[] resolvedCredits, Credit[] ghostCredits)
+        {
+            _creditService.Setup(m => m.GetAllCreditsForMovieMetadata(metadataId)).Returns(resolvedCredits.ToList());
+            _creditService.Setup(m => m.GetAllCreditsForMovieMetadataRaw(metadataId))
+                .Returns(resolvedCredits.Concat(ghostCredits).ToList());
+        }
 
         private void GivenPerformer(string cleanName, string foreignId = null) =>
             _performerRepository.Setup(m => m.FindByCleanNameExact(cleanName)).Returns(Performer_(cleanName, foreignId));
@@ -1161,6 +1177,158 @@ namespace NzbDrone.Core.SceneFilters.Tests
             refused.Purged.Should().Be(0);
             _movieService.Verify(m => m.DeleteMovieIfIdentity(It.IsAny<int>(), It.IsAny<int>()), Times.Never);
             _movieService.Verify(m => m.DeleteMovies(It.IsAny<List<int>>(), It.IsAny<bool>(), It.IsAny<bool>()), Times.Never);
+        }
+
+        private void GivenQuotaLibrary(params Movie[] movies)
+        {
+            _settings.QuotaEnabled = true;
+            _settings.QuotaMaxTitles = 1;
+            _settings.QuotaMaxSizeGb = null;
+            GivenLibrary(movies);
+            GivenMetadata(Metadata_(10), Metadata_(11), Metadata_(12));
+        }
+
+        [Test]
+        public void QuotaToken_RejectedByAgePath()
+        {
+            GivenQuotaLibrary(Movie_(1, "Old One", "/media/1", Old, 10), Movie_(2, "Newer", "/media/2", Recent, 11));
+            var f1 = File_(1, "a.mkv", Old);
+            f1.Size = 1000;
+            var f2 = File_(2, "b.mkv", Recent);
+            f2.Size = 1000;
+            _mediaFileService.Setup(m => m.GetAllMovieFiles()).Returns(new List<MovieFile> { f1, f2 });
+            GivenCredits(10, Credit_("Someone"));
+            GivenCredits(11, Credit_("Someone"));
+            GivenPerformer("someone");
+            var dry = _service.PurgeAttended(dryRun: true);
+            dry.PreviewId.Should().NotBeNullOrEmpty();
+            var report = _service.Purge(dryRun: false, previewId: dry.PreviewId);
+            report.RefusalReason.Should().NotBeNullOrEmpty();
+            _movieService.Verify(m => m.DeleteMovieIfIdentity(It.IsAny<int>(), It.IsAny<int>()), Times.Never);
+        }
+
+        [Test]
+        public void Quota_UnresolvableCredits_KeptAndReported()
+        {
+            GivenQuotaLibrary(Movie_(1, "No Credits", "/media/1", Old, 10), Movie_(2, "Good", "/media/2", Recent, 11));
+            var f1 = File_(1, "a.mkv", Old);
+            f1.Size = 1000;
+            var f2 = File_(2, "b.mkv", Recent);
+            f2.Size = 1000;
+            _mediaFileService.Setup(m => m.GetAllMovieFiles()).Returns(new List<MovieFile> { f1, f2 });
+            GivenCredits(11, Credit_("Someone"));
+            GivenPerformer("someone");
+            var dry = _service.PurgeAttended(dryRun: true);
+            dry.QuotaUnresolvableCreditsTitles.Should().Contain("No Credits");
+            dry.MovieIds.Should().NotContain(1);
+        }
+
+        [Test]
+        public void Quota_PurgeDisabled_ConfirmRefused_DryRunStillReports()
+        {
+            GivenQuotaLibrary(Movie_(1, "Old One", "/media/1", Old, 10), Movie_(2, "Newer", "/media/2", Recent, 11));
+            var f1 = File_(1, "a.mkv", Old);
+            f1.Size = 1000;
+            var f2 = File_(2, "b.mkv", Recent);
+            f2.Size = 1000;
+            _mediaFileService.Setup(m => m.GetAllMovieFiles()).Returns(new List<MovieFile> { f1, f2 });
+            GivenCredits(10, Credit_("Someone"));
+            GivenCredits(11, Credit_("Someone"));
+            GivenPerformer("someone");
+            var dry = _service.PurgeAttended(dryRun: true);
+            dry.QuotaWouldEvict.Should().Be(1);
+            _settings.PurgeEnabled = false;
+            var confirm = _service.PurgeAttended(dryRun: false, previewId: dry.PreviewId);
+            confirm.RefusalReason.Should().Contain("PurgeEnabled");
+            _movieService.Verify(m => m.DeleteMovieIfIdentity(It.IsAny<int>(), It.IsAny<int>()), Times.Never);
+            var dry2 = _service.PurgeAttended(dryRun: true);
+            dry2.QuotaWouldEvict.Should().Be(1);
+        }
+
+        [Test]
+        public void Quota_PerTitleException_DoesNotAbortRemainder()
+        {
+            GivenQuotaLibrary(Movie_(1, "Bad Path", "/media/1", Old, 10), Movie_(2, "Good", "/media/2", Old, 11), Movie_(3, "Keeper", "/media/3", Recent, 12));
+            var f1 = File_(1, "/evil.mkv", Old);
+            f1.Size = 1000;
+            var f2 = File_(2, "b.mkv", Old);
+            f2.Size = 1000;
+            var f3 = File_(3, "c.mkv", Recent);
+            f3.Size = 1000;
+            _mediaFileService.Setup(m => m.GetAllMovieFiles()).Returns(new List<MovieFile> { f1, f2, f3 });
+            _mediaFileService.Setup(m => m.GetFilesByMovie(1)).Returns(new List<MovieFile> { f1 });
+            _mediaFileService.Setup(m => m.GetFilesByMovie(2)).Returns(new List<MovieFile> { f2 });
+            GivenCredits(10, Credit_("Someone"));
+            GivenCredits(11, Credit_("Someone"));
+            GivenCredits(12, Credit_("Someone"));
+            GivenPerformer("someone");
+            var dry = _service.PurgeAttended(dryRun: true);
+            dry.MovieIds.Should().BeEquivalentTo(new[] { 1, 2 });
+            var report = _service.PurgeAttended(dryRun: false, previewId: dry.PreviewId);
+            report.Errors.Should().Be(1);
+            report.QuotaEvicted.Should().Be(1);
+            _movieService.Verify(m => m.DeleteMovieIfIdentity(2, 11), Times.Once);
+            _movieService.Verify(m => m.DeleteMovieIfIdentity(1, It.IsAny<int>()), Times.Never);
+        }
+
+        private static Credit GhostCredit(string foreignId) =>
+            new () { Performer = null, PerformerForeignId = foreignId };
+
+        [Test]
+        public void Quota_MixedResolvedUnresolvedCredits_KeptAndReported()
+        {
+            GivenQuotaLibrary(Movie_(1, "Mixed", "/media/1", Old, 10), Movie_(2, "Good", "/media/2", Recent, 11));
+            var f1 = File_(1, "a.mkv", Old);
+            f1.Size = 1000;
+            var f2 = File_(2, "b.mkv", Recent);
+            f2.Size = 1000;
+            _mediaFileService.Setup(m => m.GetAllMovieFiles()).Returns(new List<MovieFile> { f1, f2 });
+            GivenCreditsMixedResolution(10, new[] { Credit_("Someone") }, new[] { GhostCredit("ghost-id") });
+            GivenCredits(11, Credit_("Someone"));
+            GivenPerformer("someone");
+            var dry = _service.PurgeAttended(dryRun: true);
+            dry.QuotaUnresolvableCreditsTitles.Should().Contain("Mixed");
+            dry.MovieIds.Should().NotContain(1);
+        }
+
+        [Test]
+        public void Quota_UnresolvablePerformerIsFavorite_StillKept()
+        {
+            _settings.FavoritePerformers = new List<string> { "ghost-id" };
+            GivenQuotaLibrary(Movie_(1, "Mixed", "/media/1", Old, 10), Movie_(2, "Good", "/media/2", Recent, 11));
+            var f1 = File_(1, "a.mkv", Old);
+            f1.Size = 1000;
+            var f2 = File_(2, "b.mkv", Recent);
+            f2.Size = 1000;
+            _mediaFileService.Setup(m => m.GetAllMovieFiles()).Returns(new List<MovieFile> { f1, f2 });
+            GivenCreditsMixedResolution(10, new[] { Credit_("Someone") }, new[] { GhostCredit("ghost-id") });
+            GivenCredits(11, Credit_("Someone"));
+            GivenPerformer("someone");
+            var dry = _service.PurgeAttended(dryRun: true);
+            dry.QuotaUnresolvableCreditsTitles.Should().Contain("Mixed");
+            dry.MovieIds.Should().NotContain(1);
+        }
+
+        [Test]
+        public void Quota_SameIdFileSizeChangedAtConfirm_Refused()
+        {
+            GivenQuotaLibrary(Movie_(1, "Old One", "/media/1", Old, 10), Movie_(2, "Newer", "/media/2", Recent, 11));
+            var f1 = File_(1, "a.mkv", Old);
+            f1.Size = 1000;
+            var f2 = File_(2, "b.mkv", Recent);
+            f2.Size = 1000;
+            _mediaFileService.Setup(m => m.GetAllMovieFiles()).Returns(new List<MovieFile> { f1, f2 });
+            _mediaFileService.Setup(m => m.GetFilesByMovie(1)).Returns(new List<MovieFile> { f1 });
+            GivenCredits(10, Credit_("Someone"));
+            GivenCredits(11, Credit_("Someone"));
+            GivenPerformer("someone");
+            var dry = _service.PurgeAttended(dryRun: true);
+            dry.MovieIds.Should().Equal(new[] { 1 });
+            f1.Size = 9999; // same file id, replaced in place after review
+            var report = _service.PurgeAttended(dryRun: false, previewId: dry.PreviewId);
+            report.Errors.Should().Be(1);
+            report.QuotaEvicted.Should().Be(0);
+            _movieService.Verify(m => m.DeleteMovieIfIdentity(It.IsAny<int>(), It.IsAny<int>()), Times.Never);
         }
 
         private static void TryDeleteTree(string path)

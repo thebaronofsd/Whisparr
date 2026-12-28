@@ -8,6 +8,7 @@ Fork branch `scene-filter`, on top of upstream `eros` tip `cc3fb2abc`.
 
 ### Added (F1 + F1b + F2)
 
+- **Library quotas (F5, migration 253)**: manual-only, preview-token-gated library-wide planner with mass-delete breaker, protection precedence (PurgeOverride > favorites/exempts > oldest-first), soft (warn-and-continue) titles cap, and hash coverage for all quota fields. API-exposed on `sceneFilterSettings`; frontend UI deferred.
 - **Multiple named custom rules** (migration 252, `SceneFilterRules` table): global veto (denied scene types + kill list) terminal-first, OR-across-rules acceptance, total A/B/C/D/E(a)/E(b) merge algebra with veto-unevaluable and unknown-precedence holds (dgx amend-4). Rule CRUD at `GET/POST /api/v3/sceneFilterRules`; rule cards + Add Rule in the UI.
 - **Per-rule `AllowedGenders`** and the `Gender.Unknown` mapper fix: blank/unrecognized TPDB genders now map to `Gender.Unknown` instead of being coerced to Female; existing rows keep coerced Female until performer refresh.
 - **Per-rule `EthnicityOverrides`**: beats the rule's ethnicity exclusion only.

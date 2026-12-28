@@ -173,6 +173,25 @@ namespace NzbDrone.Core.SceneFilters
         // keep around year over year). Normalized lowercase, prefix-aware match.
         public List<string> PurgeExemptGenres { get; set; } = new ();
 
+        // ---- Library quotas (F5, migration 253) ------------------------------
+        // Library-wide planner caps. QuotaEnabled gates the planner; caps are
+        // nullable (null = no cap on that axis). QuotaExemptGenres use
+        // prefix-match (SceneFilterEvaluator.GenreMatches); QuotaExemptTitles
+        // are case-insensitive substring patterns over the title. String lists
+        // persist via the existing EmbeddedDocumentConverter (see header) —
+        // no new converter / TableMapping edit.
+        public bool QuotaEnabled { get; set; }
+
+        public int? QuotaMaxTitles { get; set; }
+
+        public double? QuotaMaxSizeGb { get; set; }
+
+        public List<string> QuotaExemptGenres { get; set; } = new ();
+
+        public List<string> QuotaExemptPerformers { get; set; } = new ();
+
+        public List<string> QuotaExemptTitles { get; set; } = new ();
+
         // Unknown-data policies (stored as enum names).
         // NOTE: these string property names intentionally collide with the enum
         // type names below; defaults therefore use string literals, and the typed

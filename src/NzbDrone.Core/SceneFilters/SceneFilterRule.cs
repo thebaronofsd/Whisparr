@@ -202,8 +202,9 @@ namespace NzbDrone.Core.SceneFilters
     //   ExcludedEthnicities, EthnicityOverrides(per rule), AllowedGenders(per rule),
     //   composition scalars, unknown-data policies, PurgeEnabled, PurgeAutoRun,
     //   PurgeAfterMonths, FavoritePerformers, PurgeExemptGenres, rule-set content
-    //   (name/enabled/all predicates/deny lists/per-rule policies).
-    //   (Quota fields: none exist yet — F5 adds them here in migration 253.)
+    //   (name/enabled/all predicates/deny lists/per-rule policies),
+    //   QuotaEnabled, QuotaMaxTitles, QuotaMaxSizeGb, QuotaExemptGenres,
+    //   QuotaExemptPerformers, QuotaExemptTitles.
     // Adding a field changes the hash at upgrade -> outstanding preview tokens
     // fail closed (safe). Mid-run rechecks call Compute again.
     public static class SceneFilterSettingsHash
@@ -221,6 +222,9 @@ namespace NzbDrone.Core.SceneFilters
                 Comp(s.RequiredComposition),
                 s.PurgeEnabled.ToString(), s.PurgeAutoRun.ToString(), s.PurgeAfterMonths.ToString(),
                 Join(s.FavoritePerformers), Join(s.PurgeExemptGenres),
+                // F5 quota fields (migration 253): null scalars hash as "".
+                s.QuotaEnabled.ToString(), s.QuotaMaxTitles?.ToString() ?? "", s.QuotaMaxSizeGb?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? "",
+                Join(s.QuotaExemptGenres), Join(s.QuotaExemptPerformers), Join(s.QuotaExemptTitles),
             };
             foreach (var r in effective.OrderBy(r => r.Id))
             {
