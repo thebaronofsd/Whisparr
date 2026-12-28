@@ -8,6 +8,10 @@ Fork branch `scene-filter`, on top of upstream `eros` tip `cc3fb2abc`.
 
 ### Added (F1 + F1b + F2)
 
+### Added (F4)
+
+- **Reverse import (Plex → Whisparr, migration 254)**: read-only scan of Plex movie sections via new `library/metadata/{ratingKey}` fetch (`Media.Part.location`), persistent cannot-import report, per-item Import / Ignore / Update-Retry-Decision / Delete-reviewed with all eight R3 delete rails. Off by default.
+
 ### Added (F6)
 
 - **Discover Performers (TPDB-only)**: proxied, cached, rate-limited search over the existing SkyHook `performer/search` (`GET /api/v3/sceneFilterDiscover/search`), with local blocked/favorite/rule-allow status. **Off by default** — set `WHISPARR_SCENE_FILTER_DISCOVER_ENABLED=true`. Block writes the canonical `KillList` deny-only (`PurgeOverride=false`); purge-flagging requires an explicit confirmed request. Star adds to `FavoritePerformers` (purge protection) and optionally to a named rule's `AllowedPerformers`. No migration, no second favorites store, no IMDb provider.

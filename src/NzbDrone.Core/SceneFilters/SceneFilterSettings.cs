@@ -192,6 +192,10 @@ namespace NzbDrone.Core.SceneFilters
 
         public List<string> QuotaExemptTitles { get; set; } = new ();
 
+        // ---- Reverse import (F4, migration 254) ------------------------------
+        public bool ReverseImportEnabled { get; set; }
+        public DateTime? ReverseImportLastScanUtc { get; set; }
+
         // Unknown-data policies (stored as enum names).
         // NOTE: these string property names intentionally collide with the enum
         // type names below; defaults therefore use string literals, and the typed

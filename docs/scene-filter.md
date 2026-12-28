@@ -242,6 +242,20 @@ endpoint (`GET /api/v3/sceneFilterDiscover/search`), 5-minute per-term cache,
 - No IMDb provider exists in the fork and none is built; discovery is
   TPDB/SkyHook only.
 
+## 9.5 Reverse Import — Plex library to Whisparr DB (F4, migration 254)
+
+Off by default (`WHISPARR_SCENE_FILTER_REVERSE_IMPORT_ENABLED=1/true` or
+`ReverseImportEnabled`). Scan is read-only and dry-run first; nothing mutates
+until a per-item action. Paths come only from the new Plex metadata fetch
+(`library/metadata/{ratingKey}` → `Media.Part.location`); unresolved items are
+report-only. Per-item actions: Import, Ignore, Update-Retry-Decision
+(re-runs `ImportDecisionMaker`, no mutation), and Delete-reviewed with all
+eight R3 rails (execute-time size+mtime revalidation, purge-mirrored
+containment, recycle-bin honesty with explicit hard-delete consent,
+DB-mapped refusal, favorite/PurgeExemptGenres/kill-list protections).
+Persistent report in `SceneFilterReverseImportReport`; API
+`/api/v3/sceneFilterReverseImport`.
+
 ## 10. Provenance
 
 This feature was designed and built with a **Mixture-of-Agents (MoA)** process: a local multi-model

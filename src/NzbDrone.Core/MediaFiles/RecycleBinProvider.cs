@@ -15,6 +15,7 @@ namespace NzbDrone.Core.MediaFiles
     {
         void DeleteFolder(string path);
         string DeleteFile(string path, string subfolder = "");
+        string DeleteFileToVerifiedBin(string path, string subfolder, string verifiedBinPath);
         void Empty();
         void Cleanup();
     }
@@ -133,6 +134,69 @@ namespace NzbDrone.Core.MediaFiles
 
                 return destination;
             }
+        }
+
+        // F4 (rail 5, option A): recycle to a caller pre-verified bin WITHOUT
+        // re-reading _configService.RecycleBin and NEVER permanently deleting.
+        // The config race between the caller's gate and DeleteFile's internal
+        // config read is closed for this path: an unset/empty verified bin is
+        // a RecycleBinException (refusal), and no code path here calls
+        // _diskProvider.DeleteFile. Logic duplicated from DeleteFile's
+        // else-branch so DeleteFile stays byte-for-byte identical for its
+        // other five callers.
+        public string DeleteFileToVerifiedBin(string path, string subfolder, string verifiedBinPath)
+        {
+            if (string.IsNullOrWhiteSpace(verifiedBinPath))
+            {
+                throw new RecycleBinException("No verified recycle bin path supplied; refusing to delete permanently.");
+            }
+
+            _logger.Debug("Attempting to send '{0}' to verified recycling bin '{1}'", path, verifiedBinPath);
+            var fileInfo = new FileInfo(path);
+            var destinationFolder = Path.Combine(verifiedBinPath, subfolder ?? string.Empty);
+            var destination = Path.Combine(destinationFolder, fileInfo.Name);
+
+            try
+            {
+                _logger.Debug("Creating folder {0}", destinationFolder);
+                _diskProvider.CreateFolder(destinationFolder);
+            }
+            catch (IOException e)
+            {
+                _logger.Error(e, "Unable to create the folder '{0}' in the recycling bin for the file '{1}'", destinationFolder, fileInfo.Name);
+                throw new RecycleBinException($"Unable to create the folder '{destinationFolder}' in the recycling bin for the file '{fileInfo.Name}'", e);
+            }
+
+            var index = 1;
+            while (_diskProvider.FileExists(destination))
+            {
+                index++;
+                if (fileInfo.Extension.IsNullOrWhiteSpace())
+                {
+                    destination = Path.Combine(destinationFolder, fileInfo.Name + "_" + index);
+                }
+                else
+                {
+                    destination = Path.Combine(destinationFolder, Path.GetFileNameWithoutExtension(fileInfo.Name) + "_" + index + fileInfo.Extension);
+                }
+            }
+
+            try
+            {
+                _logger.Debug("Moving '{0}' to '{1}'", path, destination);
+                _diskTransferService.TransferFile(path, destination, TransferMode.Move);
+            }
+            catch (IOException e)
+            {
+                _logger.Error(e, "Unable to move '{0}' to the recycling bin: '{1}'", path, destination);
+                throw new RecycleBinException($"Unable to move '{path}' to the recycling bin: '{destination}'", e);
+            }
+
+            SetLastWriteTime(destination, DateTime.UtcNow);
+
+            _logger.Debug("File has been moved to the recycling bin: {0}", destination);
+
+            return destination;
         }
 
         public void Empty()

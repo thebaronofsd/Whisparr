@@ -199,6 +199,8 @@ namespace NzbDrone.Core.Datastore
                         .Ignore(r => r.HasAllowPredicates)
                         .Ignore(r => r.IsDenyOnly);
 
+                  Mapper.Entity<SceneFilterReverseImportReport>("SceneFilterReverseImportReport").RegisterModel();
+
                   Mapper.Entity<SceneFilterSettings>("SceneFilterSettings").RegisterModel()
                         .Ignore(s => s.RequiredComposition)
                         .Ignore(s => s.RequiredBreastTypeValue)

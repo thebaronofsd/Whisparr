@@ -14,6 +14,8 @@ namespace NzbDrone.Core.Notifications.Plex.Server
     public interface IPlexServerProxy
     {
         List<PlexSection> GetMovieSections(PlexServerSettings settings);
+        List<PlexSectionItem> GetSectionItems(int sectionId, PlexServerSettings settings);
+        PlexMetadataItem GetMetadata(string ratingKey, PlexServerSettings settings);
         string Version(PlexServerSettings settings);
         void Update(int sectionId, string path, PlexServerSettings settings);
     }
@@ -58,6 +60,57 @@ namespace NzbDrone.Core.Notifications.Plex.Server
                        .Sections
                        .Where(d => d.Type == "movie")
                        .ToList();
+        }
+
+        public List<PlexSectionItem> GetSectionItems(int sectionId, PlexServerSettings settings)
+        {
+            var request = BuildRequest($"library/sections/{sectionId}/all", HttpMethod.Get, settings);
+            var response = ProcessRequest(request);
+            CheckForError(response);
+
+            if (response.Contains("_children"))
+            {
+                return Json.Deserialize<PlexSectionResponseLegacy>(response).Items ?? new List<PlexSectionItem>();
+            }
+
+            return Json.Deserialize<PlexResponse<PlexSectionResponse>>(response).MediaContainer.Items
+                   ?? new List<PlexSectionItem>();
+        }
+
+        // F4 path source: GET library/metadata/{ratingKey} -> Media.Part.location.
+        // Returns null (fail closed) on 404 / empty / no-Metadata response; the
+        // caller treats null or a null FirstLocation() as report-only.
+        public PlexMetadataItem GetMetadata(string ratingKey, PlexServerSettings settings)
+        {
+            if (string.IsNullOrWhiteSpace(ratingKey))
+            {
+                return null;
+            }
+
+            var request = BuildRequest($"library/metadata/{ratingKey}", HttpMethod.Get, settings);
+            string response;
+            try
+            {
+                response = ProcessRequest(request);
+            }
+            catch (PlexException)
+            {
+                return null;
+            }
+
+            CheckForError(response);
+            if (string.IsNullOrWhiteSpace(response))
+            {
+                return null;
+            }
+
+            var items = response.Contains("_children")
+                ? Json.Deserialize<PlexMetadataContainerLegacy>(response).Items
+                : Json.Deserialize<PlexResponse<PlexMetadataContainer>>(response).MediaContainer?.Items;
+
+            // CONCERN 8 fix: fail closed on ratingKey mismatch — never
+            // substitute a different item's metadata.
+            return items?.FirstOrDefault(i => i.RatingKey == ratingKey);
         }
 
         public void Update(int sectionId, string path, PlexServerSettings settings)

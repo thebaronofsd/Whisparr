@@ -30,6 +30,7 @@ import DiscoverPerformers from './DiscoverPerformers';
 import LibraryRefreshPanel from './LibraryRefreshPanel';
 import PerformerTypeahead from './PerformerTypeahead';
 import PurgePanel from './PurgePanel';
+import ReverseImportPanel from './ReverseImportPanel';
 import SceneFilterRules from './SceneFilterRules';
 import ScrubPanel from './ScrubPanel';
 import { useSceneFilterGenres } from './useSceneFilterGenres';
@@ -552,6 +553,14 @@ function SceneFilterSettings() {
               </p>
 
               <LibraryRefreshPanel />
+            </FieldSet>
+
+            <FieldSet legend={translate('SceneFilterReverseImport')}>
+              <p className={styles.hint}>
+                {translate('ReverseImportHelpText')}
+              </p>
+
+              <ReverseImportPanel />
             </FieldSet>
 
             <FieldSet legend={translate('Discover')}>
