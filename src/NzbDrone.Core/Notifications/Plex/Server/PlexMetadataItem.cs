@@ -38,7 +38,13 @@ namespace NzbDrone.Core.Notifications.Plex.Server
         [JsonProperty("Role")]
         public List<PlexNamedTag> Roles { get; set; } = new List<PlexNamedTag>();
 
-        // First Part.location across Media, or null when fileless/unresolvable.
+        // First resolvable disk path across Media, or null when fileless/unresolvable.
+        // Plex emits the absolute path in either Part.location or Part.file depending on
+        // version/config. Plex 1.43.x (observed on htpc, server 1.43.3.10896) populates
+        // Part.file with the absolute path and omits Part.location entirely, so fall back
+        // to File when Location is absent. Location is preferred when present (canonical).
+        // The caller (Classify) re-validates the path (FileInfo/containment/parser), so an
+        // edge-case bare filename fails closed rather than importing garbage.
         public string FirstLocation()
         {
             foreach (var media in Media ?? new List<PlexMetadataMedia>())
@@ -48,6 +54,11 @@ namespace NzbDrone.Core.Notifications.Plex.Server
                     if (!string.IsNullOrWhiteSpace(part.Location))
                     {
                         return part.Location;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(part.File))
+                    {
+                        return part.File;
                     }
                 }
             }

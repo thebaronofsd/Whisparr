@@ -333,6 +333,49 @@ namespace NzbDrone.Core.SceneFilters.Tests
         }
 
         [Test]
+        public void proxy_get_metadata_resolves_file_only_part_like_plex_1_43()
+        {
+            // Regression for the live all-Unmapped scan (htpc, Plex 1.43.3.10896, 2026-12-28):
+            // that server populates Part.file with the ABSOLUTE path and omits Part.location
+            // entirely. The old FirstLocation() read only Location, so every real item was
+            // classified Unmapped. This JSON mirrors the captured live response shape.
+            var file = "d:\\movies\\2 Fast 2 Furious (2003)\\2 Fast 2 Furious (2003).mkv";
+            var json = "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"rk1\",\"title\":\"2 Fast 2 Furious\",\"year\":2003,\"Media\":[{\"Part\":[{\"file\":\"" + file.Replace("\\", "\\\\") + "\"}]}]}]}}";
+            var http = new Mock<IHttpClient>();
+            http.Setup(h => h.Execute(It.IsAny<HttpRequest>()))
+                .Returns((HttpRequest req) => new HttpResponse(req, new HttpHeader(), json));
+            var config = new Mock<IConfigService>();
+            config.Setup(c => c.PlexClientIdentifier).Returns("test");
+            var proxy = new PlexServerProxy(http.Object, config.Object, NzbDroneLogger.GetLogger("proxy-test"));
+
+            var meta = proxy.GetMetadata("rk1", new PlexServerSettings { Host = "plex.local" });
+
+            meta.Should().NotBeNull();
+            meta.FirstLocation().Should().Be(file);
+        }
+
+        [Test]
+        public void scan_classifies_importable_via_part_file_when_location_absent()
+        {
+            // Service-level regression: a file-only Part (Plex 1.43.x shape) must resolve
+            // to a path and classify Importable, not fall through to Unmapped.
+            _plex.Setup(p => p.GetSectionItems(1, It.IsAny<PlexServerSettings>())).Returns(new List<PlexSectionItem> { new PlexSectionItem { Id = "rk1", Title = "Test Scene", Year = 2020 } });
+            var fileOnlyMeta = new PlexMetadataItem
+            {
+                RatingKey = "rk1", Title = "Test Scene", Year = 2020,
+                Media = new List<PlexMetadataMedia> { new PlexMetadataMedia { Parts = new List<PlexMetadataPart> { new PlexMetadataPart { File = _file, Location = null } } } },
+                Genres = new List<PlexNamedTag>(), Roles = new List<PlexNamedTag>()
+            };
+            _plex.Setup(p => p.GetMetadata("rk1", It.IsAny<PlexServerSettings>())).Returns(fileOnlyMeta);
+
+            var report = _service.Scan();
+
+            report.ItemsScanned.Should().Be(1);
+            _store.Single().ResolvedPath.Should().Be(_file);
+            _store.Single().Classification.Should().Be("Importable");
+        }
+
+        [Test]
         public void delete_uses_verified_bin_never_permanently_deletes()
         {
             // Option A discriminating: service gate sees a valid bin, but the
