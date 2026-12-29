@@ -936,6 +936,17 @@ namespace NzbDrone.Core.SceneFilters
         // the scan from ever enumerating, fetching metadata for, or classifying items in
         // unrelated libraries (e.g. a legitimate movie folder that is not a Whisparr root).
         // Fail-closed: with no roots configured, nothing is in scope.
+        //
+        // RESIDUAL (cross-platform path namespace): PathsOverlap compares raw path strings
+        // via Path.GetFullPath, which applies the HOST OS's path semantics. This assumes the
+        // Whisparr root folders and the Plex-reported section paths share the same path
+        // namespace/OS — true for the standard same-Windows-box deployment (root D:\stuff\,
+        // sections D:\stuff / D:\movies). A heterogeneous deploy (e.g. Whisparr on Linux
+        // comparing Windows-shaped Plex paths, or a UNC/mount-notation mismatch) could
+        // mis-skip an in-scope section. Skipped sections are surfaced in the scan report
+        // (SkippedSections) as a breadcrumb. Proper cross-namespace handling would require
+        // an explicit path-mapping/realpath policy applied before this gate; tracked as a
+        // residual in ~/moa-reviews/scene-filter-scopefix-20261228/DISPOSITION.md.
         private static bool SectionInScope(List<string> sectionPaths, List<string> roots)
         {
             if (roots == null || roots.Count == 0)
