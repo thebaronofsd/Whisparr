@@ -71,6 +71,8 @@ namespace NzbDrone.Core.SceneFilters
         public int ItemsScanned { get; set; }
         public int ItemsPersisted { get; set; }
         public int UnresolvedPaths { get; set; }
+        public int SectionsScanned { get; set; }
+        public List<string> SkippedSections { get; set; } = new List<string>();
         public List<string> FailedServers { get; set; } = new List<string>();
         public string StatusNote { get; set; }
     }
@@ -215,12 +217,26 @@ namespace NzbDrone.Core.SceneFilters
                     {
                         foreach (var section in _plexProxy.GetMovieSections(settings))
                         {
+                            var sectionPaths = section.Locations?.Select(l => l.Path).Where(p => !string.IsNullOrWhiteSpace(p)).ToList()
+                                                 ?? new List<string>();
+
+                            // F4 scoping: only walk sections that live under a configured Whisparr
+                            // root folder (the scene library). Unrelated Plex libraries (e.g. a
+                            // legitimate movie folder that is not a Whisparr root) are skipped
+                            // entirely — no item enumeration, no metadata fetch, no classification.
+                            if (!SectionInScope(sectionPaths, roots))
+                            {
+                                report.SkippedSections.Add(sectionPaths.FirstOrDefault() ?? $"section {section.Id}");
+                                continue;
+                            }
+
+                            report.SectionsScanned++;
                             foreach (var item in _plexProxy.GetSectionItems(section.Id, settings))
                             {
                                 // Throttle the per-item metadata fetch (rate-limit cost surfaced in report via UnresolvedPaths).
                                 System.Threading.Thread.Sleep(100);
                                 var meta = SafeMetadata(item.Id, settings);
-                                var row = Classify(item, meta, roots, section.Locations?.Select(l => l.Path).ToList() ?? new List<string>());
+                                var row = Classify(item, meta, roots, sectionPaths);
                                 report.ItemsScanned++;
                                 if (string.IsNullOrWhiteSpace(row.ResolvedPath))
                                 {
@@ -912,6 +928,57 @@ namespace NzbDrone.Core.SceneFilters
             {
                 _logger.Warn(ex, "Reverse import: root folder enumeration failed.");
                 return new List<string>();
+            }
+        }
+
+        // F4 scoping gate: a Plex section is only in scope for reverse import when its
+        // path overlaps a configured Whisparr root folder (the scene library). This keeps
+        // the scan from ever enumerating, fetching metadata for, or classifying items in
+        // unrelated libraries (e.g. a legitimate movie folder that is not a Whisparr root).
+        // Fail-closed: with no roots configured, nothing is in scope.
+        private static bool SectionInScope(List<string> sectionPaths, List<string> roots)
+        {
+            if (roots == null || roots.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var sectionPath in sectionPaths ?? new List<string>())
+            {
+                foreach (var root in roots)
+                {
+                    if (PathsOverlap(sectionPath, root))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        // True when two paths are equal or one is an ancestor of the other, compared at a
+        // path-separator boundary (so "D:\stuff" does not spuriously match "D:\stuffie").
+        private static bool PathsOverlap(string a, string b)
+        {
+            if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+            {
+                return false;
+            }
+
+            try
+            {
+                var sep = Path.DirectorySeparatorChar;
+                var alt = Path.AltDirectorySeparatorChar;
+                var ap = Path.GetFullPath(a).TrimEnd(sep, alt);
+                var bp = Path.GetFullPath(b).TrimEnd(sep, alt);
+                return string.Equals(ap, bp, StringComparison.OrdinalIgnoreCase)
+                    || ap.StartsWith(bp + sep, StringComparison.OrdinalIgnoreCase)
+                    || bp.StartsWith(ap + sep, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
             }
         }
 

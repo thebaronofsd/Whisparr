@@ -126,6 +126,45 @@ namespace NzbDrone.Core.SceneFilters.Tests
         }
 
         [Test]
+        public void scan_skips_plex_sections_outside_root_folders()
+        {
+            // Regression: the reverse-import scan must only walk Plex sections that live
+            // under a configured Whisparr root folder. A section pointing at an unrelated
+            // library (e.g. a legitimate movie folder that is not a Whisparr root) must be
+            // skipped entirely — its items never enumerated, never metadata-fetched, never
+            // classified — and the skip surfaced in the report.
+            var unrelated = Path.Combine(Path.GetTempPath(), "ri-unrelated-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(unrelated);
+            try
+            {
+                _plex.Setup(p => p.GetMovieSections(It.IsAny<PlexServerSettings>())).Returns(new List<PlexSection>
+                {
+                    new PlexSection { Id = 1, Type = "movie", Locations = new List<PlexSectionLocation> { new PlexSectionLocation { Path = _root } } },
+                    new PlexSection { Id = 2, Type = "movie", Locations = new List<PlexSectionLocation> { new PlexSectionLocation { Path = unrelated } } }
+                });
+                _plex.Setup(p => p.GetSectionItems(1, It.IsAny<PlexServerSettings>())).Returns(new List<PlexSectionItem> { new PlexSectionItem { Id = "rk1", Title = "Test Scene", Year = 2020 } });
+                _plex.Setup(p => p.GetSectionItems(2, It.IsAny<PlexServerSettings>())).Returns(new List<PlexSectionItem> { new PlexSectionItem { Id = "rk2", Title = "Some Movie", Year = 2001 } });
+
+                var report = _service.Scan();
+
+                report.SectionsScanned.Should().Be(1);
+                report.ItemsScanned.Should().Be(1);
+                report.SkippedSections.Should().ContainSingle().Which.Should().Be(unrelated);
+                _store.Should().ContainSingle().Which.RatingKey.Should().Be("rk1");
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(unrelated, true);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        [Test]
         public void scan_classifies_importable_via_metadata_path()
         {
             _plex.Setup(p => p.GetSectionItems(1, It.IsAny<PlexServerSettings>())).Returns(new List<PlexSectionItem> { new PlexSectionItem { Id = "rk1", Title = "Test Scene", Year = 2020 } });
